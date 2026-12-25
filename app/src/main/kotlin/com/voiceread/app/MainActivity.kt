@@ -419,6 +419,36 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    /** English fork: fetch one AO3 work's own EPUB download from its link and import it. */
+    private fun handleImportAo3Link(link: String) {
+        val workId = com.voiceread.app.data.Ao3Importer.parseWorkId(link)
+        if (workId == null) {
+            emitMessage(com.voiceread.app.data.Ao3Importer.explainBadLink(link))
+            return
+        }
+        lifecycleScope.launch {
+            isImportingBookState.value = true
+            importBookStatusState.value = "Downloading work $workId from AO3…"
+            try {
+                val downloaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.voiceread.app.data.Ao3Importer.downloadEpub(workId, java.io.File(cacheDir, "ao3"))
+                }
+                importBookStatusState.value = "Indexing chapters and scanning characters in “${downloaded.title}”…"
+                val book = try {
+                    appInstance.repository.importBookFromLocalFile(downloaded.file, downloaded.title)
+                } finally {
+                    downloaded.file.delete()
+                }
+                emitMessage("Imported “${book.title}” (${book.totalChapters} chapters) from AO3.")
+            } catch (t: Throwable) {
+                emitMessage("AO3 import failed: ${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                isImportingBookState.value = false
+                importBookStatusState.value = ""
+            }
+        }
+    }
+
     private fun handleImportBookUri(uri: Uri) {
         val displayName = resolveDisplayName(uri) ?: "Untitled book.txt"
         val ext = displayName.substringAfterLast('.', "").lowercase()
@@ -701,6 +731,7 @@ class MainActivity : ComponentActivity() {
                                     arrayOf("text/plain", "application/epub+zip", "application/octet-stream", "*/*")
                                 )
                             },
+                            onImportAo3Link = { link -> handleImportAo3Link(link) },
                             onOpenBook = { book -> subRouteState.value = SubRoute.Reader(book.id) },
                             onOpenCast = { book -> subRouteState.value = SubRoute.CastMapping(book.id, returnToReader = false) },
                             onDeleteBook = { book ->
@@ -927,6 +958,7 @@ class MainActivity : ComponentActivity() {
         onSelectTab: (MainTab) -> Unit,
         onDismissPendingBind: () -> Unit,
         onImportBook: () -> Unit,
+        onImportAo3Link: (String) -> Unit,
         onOpenBook: (BookEntity) -> Unit,
         onOpenCast: (BookEntity) -> Unit,
         onDeleteBook: (BookEntity) -> Unit,
@@ -994,6 +1026,7 @@ class MainActivity : ComponentActivity() {
                             isImporting = isImporting,
                             importStatus = importStatus,
                             onImportBookClick = onImportBook,
+                            onImportAo3Link = onImportAo3Link,
                             onOpenBook = onOpenBook,
                             onOpenCast = onOpenCast,
                             onDeleteBook = onDeleteBook

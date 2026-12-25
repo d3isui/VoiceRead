@@ -24,13 +24,20 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,12 +56,52 @@ fun BookshelfScreen(
     isImporting: Boolean,
     importStatus: String,
     onImportBookClick: () -> Unit,
+    onImportAo3Link: (String) -> Unit = {},
     onOpenBook: (BookEntity) -> Unit,
     onOpenCast: (BookEntity) -> Unit,
     onDeleteBook: (BookEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVoiceReadColors.current
+    var showAo3Dialog by remember { mutableStateOf(false) }
+    var ao3Link by remember { mutableStateOf("") }
+
+    if (showAo3Dialog) {
+        AlertDialog(
+            onDismissRequest = { showAo3Dialog = false },
+            title = { Text("Import from AO3") },
+            text = {
+                Column {
+                    Text(
+                        "Paste the link to one work on Archive of Our Own. The app downloads that work's EPUB " +
+                            "from AO3. Works limited to logged-in users can't be fetched this way.",
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = ao3Link,
+                        onValueChange = { ao3Link = it },
+                        singleLine = true,
+                        placeholder = { Text("archiveofourown.org/works/…", fontSize = 13.sp) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = ao3Link.isNotBlank(),
+                    onClick = {
+                        showAo3Dialog = false
+                        onImportAo3Link(ao3Link.trim())
+                        ao3Link = ""
+                    }
+                ) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAo3Dialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -95,6 +142,24 @@ fun BookshelfScreen(
                     Spacer(Modifier.width(5.dp))
                     Text("Import book", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colors.accentSoft,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !isImporting) { showAo3Dialog = true }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Add, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Import from an AO3 link", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
 
