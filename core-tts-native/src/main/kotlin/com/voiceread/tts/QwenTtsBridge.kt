@@ -35,4 +35,10 @@ object QwenTtsBridge {
     external fun nativeFree(handle: Long)
     external fun nativeLastError(): String
     external fun nativePinPerfCores()
+
+    /** threads: 0 = automatic. smeMode: 1 = automatic, 0 = SME kernels off. Call before nativeInit. */
+    external fun nativeConfigure(threads: Int, smeMode: Int)
+
+    /** One line describing the CPU and the thread count the engine is using. */
+    external fun nativeEngineInfo(): String
 }

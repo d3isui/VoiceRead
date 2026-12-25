@@ -31,6 +31,9 @@ class TtsDaemonService : Service() {
         const val ACTION_STOP_PLAYBACK_FGS = "com.voiceread.tts.STOP_PLAYBACK_FGS"
         const val EXTRA_BOOK_TITLE = "book_title"
 
+        /** Written by the main process, read here before the Qwen engine starts. */
+        const val ENGINE_SETTINGS_FILE = "engine_settings.txt"
+
         private const val CHANNEL_ID = "voiceread_playback"
         private const val NOTIF_ID = 2003
         private const val IDLE_AUTO_KILL_MS = 60_000L
@@ -109,6 +112,26 @@ class TtsDaemonService : Service() {
         loadedCustomVitsType = ""
     }
 
+    /**
+     * Reads the performance settings the main process wrote to files/engine_settings.txt
+     * ("threads=6", "sme=1") and hands them to the native engine before it starts.
+     */
+    private fun applyEngineSettingsFile() {
+        var threads = 0
+        var sme = 1
+        runCatching {
+            File(filesDir, ENGINE_SETTINGS_FILE).takeIf { it.isFile }?.readLines()?.forEach { line ->
+                val key = line.substringBefore('=').trim()
+                val value = line.substringAfter('=', "").trim().toIntOrNull() ?: return@forEach
+                when (key) {
+                    "threads" -> threads = value
+                    "sme" -> sme = value
+                }
+            }
+        }
+        runCatching { QwenTtsBridge.nativeConfigure(threads, sme) }
+    }
+
     private fun releaseQwenLocked() {
         val old = handleRef.getAndSet(0L)
         if (old != 0L) runCatching { QwenTtsBridge.nativeFree(old) }
@@ -133,6 +156,7 @@ class TtsDaemonService : Service() {
                 releaseQwenLocked()
 
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+                applyEngineSettingsFile()
                 val h = QwenTtsBridge.nativeInit(talkerGgufPath, codecGgufPath, 8.0f)
                 if (h != 0L) {
                     handleRef.set(h)
@@ -423,6 +447,12 @@ class TtsDaemonService : Service() {
 
         override fun releaseAndKill() {
             releaseInternalAndKill()
+        }
+
+        override fun getEngineInfo(): String {
+            return if (engineMode == EngineMode.QWEN) {
+                runCatching { QwenTtsBridge.nativeEngineInfo() }.getOrDefault("")
+            } else ""
         }
 
         override fun getLastError(): String {

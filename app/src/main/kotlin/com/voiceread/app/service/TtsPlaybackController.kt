@@ -10,6 +10,7 @@ import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.voiceread.app.data.BookCharacterEntity
@@ -34,6 +35,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 data class PlaybackUiState(
     val isPlaying: Boolean = false,
@@ -187,6 +189,8 @@ class TtsPlaybackController(
 
     private val builtinCustomVoice = BUILTIN_CUSTOM_VOICE_SID0
 
+    private val perfSettings = PerfSettings.of(context)
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val d = ITtsDaemon.Stub.asInterface(service)
@@ -219,6 +223,7 @@ class TtsPlaybackController(
     private suspend fun loadActiveEngineOnDaemon(d: ITtsDaemon): Triple<Boolean, String, Int> {
         val engineId = modelManager.resolveEffectiveTtsEngineId()
         var loadErrorDetail = ""
+        val loadStartMs = SystemClock.elapsedRealtime()
         val loaded = try {
             when (engineId) {
                 ModelDownloadManager.PACK_TTS_CUSTOM_VITS ->
@@ -241,6 +246,15 @@ class TtsPlaybackController(
             false
         }
         if (loaded) {
+            val loadMs = SystemClock.elapsedRealtime() - loadStartMs
+            // a call that returns at once means the model was already in memory
+            if (loadMs >= 300L) {
+                PerfLog.add(
+                    "Engine loaded in ${PerfLog.seconds(loadMs)} (${ModelDownloadManager.displayNameForEngine(engineId)})"
+                )
+                val info = runCatching { d.engineInfo }.getOrDefault("").orEmpty()
+                if (info.isNotBlank()) PerfLog.add(info)
+            }
             val sr = runCatching { d.activeSampleRate }.getOrDefault(DEFAULT_SAMPLE_RATE)
                 .takeIf { it in 8000..96000 } ?: DEFAULT_SAMPLE_RATE
             _state.value = _state.value.copy(activeSampleRate = sr)
@@ -799,7 +813,17 @@ class TtsPlaybackController(
                     )
 
                     val maxTokens = SentenceSplitter.estimateMaxTokens(line.text)
-                    val repPenalty = if (assigned.refText.isNotBlank() && codesPath.isNotBlank()) 1.5f else 1.25f
+                    // Performance setting: without the transcript the engine clones from the
+                    // voiceprint alone, which gives it a much shorter prompt for every line.
+                    val useTranscript = perfSettings.state.value.useTranscript
+                    val refTextArg = if (useTranscript) assigned.refText else ""
+                    val codesArg = if (useTranscript) codesPath else ""
+                    val transcriptMode = refTextArg.isNotBlank() && codesArg.isNotBlank()
+                    val repPenalty = if (transcriptMode) 1.5f else 1.25f
+
+                    val synthStartMs = SystemClock.elapsedRealtime()
+                    val firstChunkMs = AtomicLong(-1L)
+                    val waitedForPlaybackMs = AtomicLong(0L)
 
                     val lineAccum = ArrayList<FloatArray>(16)
                     val lineDone = CompletableDeferred<Pair<Int, String>>()
@@ -808,23 +832,27 @@ class TtsPlaybackController(
                             line.text,
                             cacheKey.lang,
                             spkPath,
-                            codesPath,
-                            assigned.refText,
+                            codesArg,
+                            refTextArg,
                             assigned.cleanWavPath,
                             maxTokens,
                             repPenalty,
                             object : ITtsStreamCallback.Stub() {
                                 override fun onPcmChunk(pcm24k: FloatArray): Boolean {
                                     if (!isActive) return false
+                                    firstChunkMs.compareAndSet(-1L, SystemClock.elapsedRealtime() - synthStartMs)
                                     val copy = pcm24k.copyOf()
                                     lineAccum.add(copy)
                                     val pkt = PlaybackPacket.AudioChunk(copy, activeSr)
                                     val res = packetQueue.trySend(pkt)
                                     if (res.isSuccess) return isActive
+                                    // the queue is full: the engine is ahead of playback and has to wait
+                                    val waitStartMs = SystemClock.elapsedRealtime()
                                     val sent = runCatching {
                                         kotlinx.coroutines.runBlocking { packetQueue.send(pkt) }
                                         true
                                     }.getOrDefault(false)
+                                    waitedForPlaybackMs.addAndGet(SystemClock.elapsedRealtime() - waitStartMs)
                                     return sent && isActive
                                 }
 
@@ -842,6 +870,16 @@ class TtsPlaybackController(
                         lineDone.complete(-3 to (t.message ?: "Synthesis error"))
                     }
                     val (status, errMsg) = lineDone.await()
+                    PerfLog.addLine(
+                        label = "Line ${line.lineOrder + 1}",
+                        chars = line.text.length,
+                        audioSamples = totalSamples(lineAccum),
+                        sampleRate = activeSr,
+                        engineMs = SystemClock.elapsedRealtime() - synthStartMs - waitedForPlaybackMs.get(),
+                        firstChunkMs = firstChunkMs.get(),
+                        status = status,
+                        transcriptMode = transcriptMode
+                    )
                     if (!isActive || status == -5) {
                         finishedNormally = false
                         break
@@ -1019,7 +1057,13 @@ class TtsPlaybackController(
                     showHint = false
                 )
                 val maxTokens = SentenceSplitter.estimateMaxTokens(line.text)
-                val repPenalty = if (assigned.refText.isNotBlank() && codesPath.isNotBlank()) 1.5f else 1.25f
+                val useTranscript = perfSettings.state.value.useTranscript
+                val refTextArg = if (useTranscript) assigned.refText else ""
+                val codesArg = if (useTranscript) codesPath else ""
+                val transcriptMode = refTextArg.isNotBlank() && codesArg.isNotBlank()
+                val repPenalty = if (transcriptMode) 1.5f else 1.25f
+                val synthStartMs = SystemClock.elapsedRealtime()
+                val firstChunkMs = AtomicLong(-1L)
                 val chunks = ArrayList<FloatArray>(16)
                 val lineDone = CompletableDeferred<Pair<Int, String>>()
 
@@ -1028,14 +1072,15 @@ class TtsPlaybackController(
                         line.text,
                         key.lang,
                         spkPath,
-                        codesPath,
-                        assigned.refText,
+                        codesArg,
+                        refTextArg,
                         assigned.cleanWavPath,
                         maxTokens,
                         repPenalty,
                         object : ITtsStreamCallback.Stub() {
                             override fun onPcmChunk(pcm24k: FloatArray): Boolean {
                                 if (!isActive) return false
+                                firstChunkMs.compareAndSet(-1L, SystemClock.elapsedRealtime() - synthStartMs)
                                 chunks.add(pcm24k.copyOf())
                                 return isActive
                             }
@@ -1053,6 +1098,16 @@ class TtsPlaybackController(
                 }
 
                 val (status, errMsg) = lineDone.await()
+                PerfLog.addLine(
+                    label = "Cache line ${line.lineOrder + 1}",
+                    chars = line.text.length,
+                    audioSamples = totalSamples(chunks),
+                    sampleRate = activeSr,
+                    engineMs = SystemClock.elapsedRealtime() - synthStartMs,
+                    firstChunkMs = firstChunkMs.get(),
+                    status = status,
+                    transcriptMode = transcriptMode
+                )
                 if (!isActive || status == -5) {
                     aborted = true
                     break
@@ -1220,6 +1275,7 @@ class TtsPlaybackController(
                     statusHint = "Building the voiceprint for “${assigned.customName}” (first time only)…"
                 )
             }
+            val extractStartMs = SystemClock.elapsedRealtime()
             val extractedOk = runCatching {
                 d.extractVoiceLatents(
                     assigned.cleanWavPath,
@@ -1227,6 +1283,11 @@ class TtsPlaybackController(
                     if (tierTag == "fast") "" else tierCodesFile.absolutePath
                 )
             }.getOrDefault(false)
+            PerfLog.add(
+                "Voiceprint for “${assigned.customName}” built in " +
+                    PerfLog.seconds(SystemClock.elapsedRealtime() - extractStartMs) +
+                    if (extractedOk) "" else " (failed)"
+            )
             if (extractedOk && tierSpkFile.isFile) {
                 spkPath = tierSpkFile.absolutePath
                 codesPath = if (tierTag != "fast" && tierCodesFile.isFile) tierCodesFile.absolutePath else ""
@@ -1236,6 +1297,12 @@ class TtsPlaybackController(
             }
         }
         return spkPath to codesPath
+    }
+
+    private fun totalSamples(chunks: List<FloatArray>): Long {
+        var total = 0L
+        for (c in chunks) total += c.size
+        return total
     }
 
     private fun concatFloatArrays(chunks: List<FloatArray>): FloatArray {

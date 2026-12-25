@@ -50,23 +50,27 @@ class ModelDownloadManager(context: Context) {
     companion object {
         const val PACK_TTS_CUSTOM_VITS = "tts_custom_vits"
         const val PACK_TTS_17B_HQ = "tts_qwen3_17b_hq"
+        const val PACK_TTS_06B = "tts_qwen3_06b"
         private const val PREFS_NAME = "voiceread_model_prefs"
         private const val KEY_ACTIVE_TTS = "active_tts_engine"
 
         private val ALL_TTS_PACK_IDS = setOf(
             PACK_TTS_CUSTOM_VITS,
-            PACK_TTS_17B_HQ
+            PACK_TTS_17B_HQ,
+            PACK_TTS_06B
         )
 
         fun displayNameForEngine(packId: String): String = when (packId) {
             PACK_TTS_CUSTOM_VITS -> "Built-in Chinese engine"
             PACK_TTS_17B_HQ -> "Qwen3-TTS 1.7B"
+            PACK_TTS_06B -> "Qwen3-TTS 0.6B"
             else -> "Offline speech engine"
         }
 
         fun shortLabelForEngine(packId: String): String = when (packId) {
             PACK_TTS_CUSTOM_VITS -> "Chinese"
             PACK_TTS_17B_HQ -> "Qwen3 1.7B"
+            PACK_TTS_06B -> "Qwen3 0.6B"
             else -> "Local"
         }
 
@@ -129,6 +133,7 @@ class ModelDownloadManager(context: Context) {
     fun customVitsModelDir(): File = File(modelsRoot, "custom_vits")
     fun talker17bFile(): File = File(modelsRoot, "tts/qwen-talker-1.7b-base-Q4_K_M.gguf")
     fun codec17bFile(): File = File(modelsRoot, "tts/qwen-tokenizer-12hz-Q8_0.gguf")
+    fun talker06bFile(): File = File(modelsRoot, "tts/qwen-talker-0.6b-base-Q4_K_M.gguf")
     fun gtcrnFile(): File = File(modelsRoot, "purify/gtcrn_simple.onnx")
     fun sileroVadFile(): File = File(modelsRoot, "purify/silero_vad.onnx")
     fun senseVoiceModelFile(): File = File(modelsRoot, "asr/model.int8.onnx")
@@ -161,18 +166,24 @@ class ModelDownloadManager(context: Context) {
 
     fun is17bReady(): Boolean = talker17bFile().isFile && codec17bFile().isFile
 
+    /** The smaller Qwen3 model. It uses the same tokenizer file as the 1.7B model. */
+    fun is06bReady(): Boolean = talker06bFile().isFile && codec17bFile().isFile
+
     fun resolveEffectiveTtsEngineId(): String {
         val pref = _activeTtsEngineId.value
         if (pref == PACK_TTS_CUSTOM_VITS && isCustomVitsReady()) return PACK_TTS_CUSTOM_VITS
         if (pref == PACK_TTS_17B_HQ && is17bReady()) return PACK_TTS_17B_HQ
+        if (pref == PACK_TTS_06B && is06bReady()) return PACK_TTS_06B
         // English fork: Qwen3-TTS is the default engine; the Chinese-only VITS engine is legacy.
         if (is17bReady()) return PACK_TTS_17B_HQ
+        if (is06bReady()) return PACK_TTS_06B
         if (isCustomVitsReady()) return PACK_TTS_CUSTOM_VITS
         return PACK_TTS_17B_HQ
     }
 
     fun activeTtsTierTag(): String = when (resolveEffectiveTtsEngineId()) {
         PACK_TTS_CUSTOM_VITS -> "custom_vits"
+        PACK_TTS_06B -> "06b"
         else -> "17b"
     }
 
@@ -193,10 +204,12 @@ class ModelDownloadManager(context: Context) {
                 if (f.isFile) "cv_${f.length()}_${f.lastModified() / 1000L}" else "cv_v1"
             }
         }
+        PACK_TTS_06B -> "qwen06b_v1"
         else -> "qwen17b_v1"
     }
 
-    fun activeTalkerGgufFile(): File = talker17bFile()
+    fun activeTalkerGgufFile(): File =
+        if (resolveEffectiveTtsEngineId() == PACK_TTS_06B) talker06bFile() else talker17bFile()
 
     fun activeCodecGgufFile(): File = codec17bFile()
 
@@ -206,7 +219,7 @@ class ModelDownloadManager(context: Context) {
         prefs.edit().putString(KEY_ACTIVE_TTS, packId).apply()
     }
 
-    fun isTtsCoreReady(): Boolean = isCustomVitsReady() || is17bReady()
+    fun isTtsCoreReady(): Boolean = isCustomVitsReady() || is17bReady() || is06bReady()
     fun isDirectorReady(): Boolean = directorLlmFile().isFile
 
     private fun isPackDownloaded(pack: ModelPackUiState): Boolean {
@@ -402,7 +415,13 @@ class ModelDownloadManager(context: Context) {
         if (packId == PACK_TTS_CUSTOM_VITS) {
             runCatching { customVitsModelDir().deleteRecursively() }
         } else {
+            // a file that another downloaded pack also needs (the Qwen3 tokenizer) is kept
+            val stillNeeded = _packs.value
+                .filter { it.id != packId && isPackDownloaded(it) }
+                .flatMap { other -> other.files.map { it.relativePath } }
+                .toSet()
             pack.files.forEach { f ->
+                if (f.relativePath in stillNeeded) return@forEach
                 File(modelsRoot, f.relativePath).delete()
                 File(modelsRoot, f.relativePath + ".part").delete()
             }
@@ -545,9 +564,32 @@ class ModelDownloadManager(context: Context) {
                 )
             ),
             ModelPackUiState(
+                id = PACK_TTS_06B,
+                title = "Qwen3-TTS 0.6B voice engine (faster)",
+                subtitle = "Qwen3-TTS-0.6B-Base (Q4_K_M) · about a third the size of the 1.7B model, so it generates faster with a less detailed voice. Shares the tokenizer file with the 1.7B pack.",
+                category = ModelPackCategory.TTS_CORE,
+                sizeLabel = "~0.9 GB",
+                isRequired = false,
+                isDownloaded = false,
+                files = listOf(
+                    ModelFileSpec(
+                        relativePath = "tts/qwen-talker-0.6b-base-Q4_K_M.gguf",
+                        primaryUrl = "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-0.6b-base-Q4_K_M.gguf",
+                        mirrorUrl = "https://hf-mirror.com/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-talker-0.6b-base-Q4_K_M.gguf",
+                        approxSizeMb = 629f
+                    ),
+                    ModelFileSpec(
+                        relativePath = "tts/qwen-tokenizer-12hz-Q8_0.gguf",
+                        primaryUrl = "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-tokenizer-12hz-Q8_0.gguf",
+                        mirrorUrl = "https://hf-mirror.com/Serveurperso/Qwen3-TTS-GGUF/resolve/main/qwen-tokenizer-12hz-Q8_0.gguf",
+                        approxSizeMb = 291f
+                    )
+                )
+            ),
+            ModelPackUiState(
                 id = "purify_lite",
                 title = "Voice cleanup pack (denoise + auto-trim)",
-                subtitle = "GTCRN noise removal + Silero VAD · keeps the clearest stretch of speech",
+                subtitle = "GTCRN noise removal + Silero VAD · keeps the clearest stretch of speech. Used only while saving a voice, never during reading.",
                 category = ModelPackCategory.AUDIO_PURIFY,
                 sizeLabel = "~1.2 MB",
                 isRequired = false,
@@ -570,7 +612,7 @@ class ModelDownloadManager(context: Context) {
             ModelPackUiState(
                 id = "asr_sensevoice",
                 title = "Automatic transcription (optional)",
-                subtitle = "SenseVoice INT8 offline transcription · writes down what your clip says, which improves the clone",
+                subtitle = "SenseVoice INT8 offline transcription · writes down what your clip says. Used only while saving a voice. A voice with a transcript clones more closely but generates more slowly; see Performance above.",
                 category = ModelPackCategory.ASR_ICL,
                 sizeLabel = "~228 MB",
                 isRequired = false,
@@ -592,8 +634,8 @@ class ModelDownloadManager(context: Context) {
             ),
             ModelPackUiState(
                 id = "director_qwen3_06b",
-                title = "Local AI director (optional)",
-                subtitle = "Qwen3-0.6B-Instruct (Q4_K_M) · works out who is speaking in scenes with three or more characters",
+                title = "Local AI director (not used yet)",
+                subtitle = "Qwen3-0.6B-Instruct (Q4_K_M) · this version of the app has no code that runs it, so it does nothing. Safe to delete.",
                 category = ModelPackCategory.AI_DIRECTOR,
                 sizeLabel = "~400 MB",
                 isRequired = false,

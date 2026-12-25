@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <sched.h>
+#include <stdlib.h>
 #include <sys/resource.h>
 #include <atomic>
 #include <chrono>
@@ -23,13 +24,27 @@ struct EngineHolder {
     std::atomic<bool> cancel_flag{false};
 };
 
-// 将当前推理线程（以及后续由 ggml-cpu 派生继承亲和性的 worker 线程）绑定到全部大/中性能核，
-// 避免单颗 A520 小核成为每层矩阵乘同步栅栏的木桶短板。
-static void pin_to_performance_cores(bool verbose_log) {
+// ---------------------------------------------------------------------------------------------
+// CPU layout, thread count and core pinning
+// ---------------------------------------------------------------------------------------------
+
+// Cores whose top frequency is at least this are never treated as "little" cores.
+static const long FAST_CLUSTER_KHZ = 2800000L;
+
+static std::atomic<int> g_thread_override{0};   // 0 = automatic
+static std::atomic<int> g_sme_mode{1};          // 1 = automatic, 0 = SME kernels off
+static std::atomic<int> g_threads_in_use{0};
+static std::atomic<int> g_pinned_cores{0};
+
+struct CpuLayout {
     long freqs[32] = {};
     long min_freq = 0;
     long max_freq = 0;
     int valid = 0;
+};
+
+static CpuLayout read_cpu_layout() {
+    CpuLayout l;
     for (int i = 0; i < 32; ++i) {
         char path[96];
         snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
@@ -37,21 +52,62 @@ static void pin_to_performance_cores(bool verbose_log) {
         if (!f) continue;
         long khz = 0;
         if (fscanf(f, "%ld", &khz) == 1 && khz > 0) {
-            freqs[i] = khz;
-            if (min_freq == 0 || khz < min_freq) min_freq = khz;
-            if (khz > max_freq) max_freq = khz;
-            valid++;
+            l.freqs[i] = khz;
+            if (l.min_freq == 0 || khz < l.min_freq) l.min_freq = khz;
+            if (khz > l.max_freq) l.max_freq = khz;
+            l.valid++;
         }
         fclose(f);
     }
-    if (valid < 4 || max_freq <= min_freq) return;
+    return l;
+}
+
+// A performance core is one that is not in the slowest cluster, or any core when even the slowest
+// cluster is fast. The second half matters on chips with no little cores: Snapdragon 8 Elite has
+// 2 x 4.47 GHz + 6 x 3.53 GHz, and "skip the slowest cluster" left 6 of its 8 cores unused.
+static bool is_perf_core(const CpuLayout & l, int i) {
+    if (l.freqs[i] <= 0) return false;
+    return l.freqs[i] > l.min_freq || l.freqs[i] >= FAST_CLUSTER_KHZ;
+}
+
+static int count_perf_cores(const CpuLayout & l) {
+    int n = 0;
+    for (int i = 0; i < 32; ++i) if (is_perf_core(l, i)) n++;
+    return n;
+}
+
+// Mirrors backend_cpu_n_threads() in qwentts.cpp/src/backend.h.
+static int auto_thread_count(const CpuLayout & l) {
+    if (l.valid >= 4 && l.max_freq > l.min_freq) {
+        int perf = count_perf_cores(l);
+        if (perf >= 2) return perf > 6 ? 6 : perf;
+    }
+    if (l.valid >= 8) return 6;
+    if (l.valid >= 6) return 4;
+    return l.valid > 0 ? l.valid : 4;
+}
+
+static int resolved_thread_count(const CpuLayout & l) {
+    int o = g_thread_override.load(std::memory_order_relaxed);
+    return (o >= 1 && o <= 32) ? o : auto_thread_count(l);
+}
+
+// Pin this thread (and the ggml worker threads it spawns, which inherit the mask) to the
+// performance cores, so that a little core never becomes the straggler in each matrix multiply.
+// If more threads were requested than there are performance cores, every core is allowed instead.
+static void pin_to_performance_cores(bool verbose_log) {
+    CpuLayout l = read_cpu_layout();
+    if (l.valid < 4 || l.max_freq <= l.min_freq) return;
+
+    const int threads = resolved_thread_count(l);
+    const bool use_all = threads > count_perf_cores(l);
 
     cpu_set_t mask;
     CPU_ZERO(&mask);
     int pinned_count = 0;
     std::string core_list;
     for (int i = 0; i < 32; ++i) {
-        if (freqs[i] > min_freq) {
+        if (l.freqs[i] > 0 && (use_all || is_perf_core(l, i))) {
             CPU_SET(i, &mask);
             pinned_count++;
             if (!core_list.empty()) core_list += ",";
@@ -60,11 +116,52 @@ static void pin_to_performance_cores(bool verbose_log) {
     }
     if (pinned_count >= 2) {
         int rc = sched_setaffinity(0, sizeof(mask), &mask);
+        g_pinned_cores.store(pinned_count, std::memory_order_relaxed);
         if (verbose_log) {
-            LOGI("CPU affinity pin to %d perf cores [%s] (min_little=%ldkHz max_big=%ldkHz) rc=%d",
-                 pinned_count, core_list.c_str(), min_freq, max_freq, rc);
+            LOGI("CPU affinity: %d cores [%s] for %d threads (slowest=%ldkHz fastest=%ldkHz) rc=%d",
+                 pinned_count, core_list.c_str(), threads, l.min_freq, l.max_freq, rc);
         }
     }
+}
+
+// Applies the app's performance settings to the engine before it starts.
+static void apply_engine_settings() {
+    CpuLayout l = read_cpu_layout();
+    const int threads = resolved_thread_count(l);
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", threads);
+    setenv("QT_NUM_THREADS", buf, 1);
+    g_threads_in_use.store(threads, std::memory_order_relaxed);
+    // The KleidiAI kernels read this once, the first time the CPU backend starts in this process.
+    if (g_sme_mode.load(std::memory_order_relaxed) == 0) {
+        setenv("GGML_KLEIDIAI_SME", "0", 1);
+    } else {
+        unsetenv("GGML_KLEIDIAI_SME");
+    }
+}
+
+// "2x4.47 + 6x3.53 GHz"
+static std::string describe_cpu_layout(const CpuLayout & l) {
+    std::string out;
+    long seen[32] = {};
+    int n_seen = 0;
+    for (int pass = 0; pass < 32; ++pass) {
+        long best = 0;
+        for (int i = 0; i < 32; ++i) {
+            if (l.freqs[i] <= 0) continue;
+            bool done = false;
+            for (int k = 0; k < n_seen; ++k) if (seen[k] == l.freqs[i]) done = true;
+            if (!done && l.freqs[i] > best) best = l.freqs[i];
+        }
+        if (best == 0) break;
+        seen[n_seen++] = best;
+        int count = 0;
+        for (int i = 0; i < 32; ++i) if (l.freqs[i] == best) count++;
+        char part[48];
+        snprintf(part, sizeof(part), "%s%dx%.2f", out.empty() ? "" : " + ", count, best / 1000000.0);
+        out += part;
+    }
+    return out.empty() ? "unknown" : out + " GHz";
 }
 
 static void android_log_bridge(enum qt_log_level level, const char * msg, void * /*user_data*/) {
@@ -163,6 +260,7 @@ Java_com_voiceread_tts_QwenTtsBridge_nativeInit(
     jfloat codecChunkSec
 ) {
     setpriority(PRIO_PROCESS, 0, -10);
+    apply_engine_settings();
     pin_to_performance_cores(true);
     qt_log_set(android_log_bridge, nullptr);
 
@@ -408,6 +506,32 @@ JNIEXPORT void JNICALL
 Java_com_voiceread_tts_QwenTtsBridge_nativePinPerfCores(JNIEnv * /*env*/, jobject /*thiz*/) {
     setpriority(PRIO_PROCESS, 0, -10);
     pin_to_performance_cores(true);
+}
+
+JNIEXPORT void JNICALL
+Java_com_voiceread_tts_QwenTtsBridge_nativeConfigure(JNIEnv * /*env*/, jobject /*thiz*/, jint threads, jint smeMode) {
+    g_thread_override.store(threads > 0 && threads <= 32 ? threads : 0, std::memory_order_relaxed);
+    g_sme_mode.store(smeMode == 0 ? 0 : 1, std::memory_order_relaxed);
+    apply_engine_settings();
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_voiceread_tts_QwenTtsBridge_nativeEngineInfo(JNIEnv * env, jobject /*thiz*/) {
+    CpuLayout l = read_cpu_layout();
+    const int threads = g_threads_in_use.load(std::memory_order_relaxed) > 0
+        ? g_threads_in_use.load(std::memory_order_relaxed)
+        : resolved_thread_count(l);
+    char buf[320];
+    snprintf(buf, sizeof(buf),
+             "CPU %s | engine threads %d (%s) on %d cores | i8mm %d, dotprod %d, SME %s",
+             describe_cpu_layout(l).c_str(),
+             threads,
+             g_thread_override.load(std::memory_order_relaxed) > 0 ? "manual" : "auto",
+             g_pinned_cores.load(std::memory_order_relaxed) > 0 ? g_pinned_cores.load(std::memory_order_relaxed) : l.valid,
+             ggml_cpu_has_matmul_int8(),
+             ggml_cpu_has_dotprod(),
+             !ggml_cpu_has_sme() ? "not present" : (g_sme_mode.load(std::memory_order_relaxed) == 0 ? "present, off" : "present, auto"));
+    return env->NewStringUTF(buf);
 }
 
 } // extern "C"

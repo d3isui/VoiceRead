@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,12 +41,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voiceread.app.service.ModelDownloadManager
 import com.voiceread.app.service.ModelPackCategory
 import com.voiceread.app.service.ModelPackUiState
+import com.voiceread.app.service.PerfLog
+import com.voiceread.app.service.PerfSettings
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
 
 /**
@@ -183,6 +190,14 @@ fun ModelHubScreen(
             }
         }
 
+        // English fork: speed options and timing log
+        item {
+            PerformanceCard(
+                ttsProcessAlive = ttsProcessAlive,
+                onRestartEngine = onReleaseTtsMemory
+            )
+        }
+
         // 国内加速镜像切换
         item {
             Surface(
@@ -222,6 +237,171 @@ fun ModelHubScreen(
                 onDelete = { onDeletePack(pack.id) }
             )
         }
+    }
+}
+
+/**
+ * English fork: speed options for the Qwen3 engine and a log of how long each line took.
+ * Thread and SME changes need the engine to restart, so it is stopped if it is running.
+ */
+@Composable
+private fun PerformanceCard(
+    ttsProcessAlive: Boolean,
+    onRestartEngine: () -> Unit
+) {
+    val colors = LocalVoiceReadColors.current
+    val context = LocalContext.current
+    val settings = remember { PerfSettings.of(context) }
+    val state by settings.state.collectAsState()
+    val logLines by PerfLog.lines.collectAsState()
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        border = BorderStroke(0.75.dp, colors.hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Performance", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Thread and SME changes restart the speech engine.",
+                color = colors.textSecondary,
+                fontSize = 11.5.sp
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Text("CPU threads", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                PerfSettings.THREAD_CHOICES.forEach { n ->
+                    val selected = state.threads == n
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) colors.accent else colors.accentSoft,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                if (!selected) {
+                                    settings.setThreads(n)
+                                    if (ttsProcessAlive) onRestartEngine()
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = if (n == 0) "Auto" else n.toString(),
+                                color = if (selected) Color.White else colors.accent,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            PerfSwitchRow(
+                title = "Clone with transcript",
+                detail = "Closer to the recorded voice, but slower. Only matters for voices saved with a transcript.",
+                checked = state.useTranscript,
+                onChange = { settings.setUseTranscript(it) }
+            )
+            PerfSwitchRow(
+                title = "SME kernels",
+                detail = "Try turning this off if the log says “SME present” and generation is slow.",
+                checked = state.smeEnabled,
+                onChange = {
+                    settings.setSmeEnabled(it)
+                    if (ttsProcessAlive) onRestartEngine()
+                }
+            )
+
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Speed log",
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (copied) "Copied" else "Copy",
+                    color = colors.accent,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable {
+                            clipboard.setText(AnnotatedString(logLines.joinToString("\n")))
+                            copied = true
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+                Text(
+                    text = "Clear",
+                    color = colors.accent,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clickable {
+                            PerfLog.clear()
+                            copied = false
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+            Text(
+                "RTF is time taken divided by audio length. Below 1.0 is faster than real time.",
+                color = colors.textSecondary,
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            if (logLines.isEmpty()) {
+                Text(
+                    "Play or cache a chapter, then come back here to see the timings.",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+            } else {
+                logLines.takeLast(16).forEach { line ->
+                    Text(
+                        text = line,
+                        color = colors.textPrimary,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PerfSwitchRow(
+    title: String,
+    detail: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    val colors = LocalVoiceReadColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(detail, color = colors.textSecondary, fontSize = 11.5.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 

@@ -29,6 +29,11 @@ struct BackendPair {
 // so one thread per physical core is optimal.
 static int backend_cpu_n_threads(void) {
     int hc = (int) std::thread::hardware_concurrency();
+    // Explicit override (set by the Android app from its performance settings).
+    if (const char * env = getenv("QT_NUM_THREADS")) {
+        int n = atoi(env);
+        if (n >= 1 && n <= 32) return n;
+    }
 #ifdef __ANDROID__
     // 动态识别非小核性能集群（例如骁龙 8 Gen 3 为 1×X4 + 5×A720 = 6 核，避开 2 颗 A520 小核）
     int  perf_cores = 0;
@@ -52,8 +57,11 @@ static int backend_cpu_n_threads(void) {
         fclose(f);
     }
     if (valid >= 4 && max_freq > min_freq) {
+        // A core is a performance core when it is not in the slowest cluster, or when even the
+        // slowest cluster is fast (>= 2.8 GHz). Chips with no little cores, such as Snapdragon
+        // 8 Elite (2 x 4.47 GHz + 6 x 3.53 GHz), otherwise ran on 2 of their 8 cores.
         for (int i = 0; i < max_scan; ++i) {
-            if (freqs[i] > min_freq) perf_cores++;
+            if (freqs[i] > min_freq || freqs[i] >= 2800000L) perf_cores++;
         }
         if (perf_cores >= 2) {
             return perf_cores > 6 ? 6 : perf_cores;
