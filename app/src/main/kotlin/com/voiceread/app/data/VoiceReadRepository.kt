@@ -37,11 +37,29 @@ class VoiceReadRepository(
     suspend fun importBookFromUri(uri: Uri, displayName: String): BookEntity = withContext(Dispatchers.IO) {
         val ext = displayName.substringAfterLast('.', "txt").lowercase()
         val bookId = "book_${UUID.randomUUID().toString().take(8)}"
+        if (ext == "html" || ext == "htm" || ext == "xhtml") {
+            // English fork: a saved HTML book (such as AO3's HTML download) is converted to EPUB first
+            val html = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                ?: error("Can't read the selected book file")
+            return@withContext importBookFromHtml(html, displayName.substringBeforeLast('.'))
+        }
         val dst = File(booksDir, "$bookId.$ext")
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(dst).use { output -> input.copyTo(output) }
         } ?: error("Can't read the selected book file")
         importBookFromLocalFile(dst, displayName.substringBeforeLast('.'))
+    }
+
+    /** English fork: converts a single-file HTML book to EPUB inside the library folder and imports it. */
+    suspend fun importBookFromHtml(html: String, fallbackTitle: String): BookEntity = withContext(Dispatchers.IO) {
+        val epub = File(booksDir, "html_${UUID.randomUUID().toString().take(8)}.epub")
+        try {
+            val converted = com.voiceread.book.HtmlBookConverter.convertToEpub(html, epub, fallbackTitle)
+            importBookFromLocalFile(epub, converted.title)
+        } catch (t: Throwable) {
+            epub.delete()
+            throw t
+        }
     }
 
     suspend fun importBookFromLocalFile(file: File, fallbackTitle: String = file.nameWithoutExtension): BookEntity =

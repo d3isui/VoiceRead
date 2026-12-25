@@ -110,6 +110,7 @@ import com.voiceread.cast.ScriptLine
 import com.voiceread.purify.PurifySubprocessService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -151,7 +152,15 @@ class MainActivity : ComponentActivity() {
     private val pendingDraftState = MutableStateFlow<PendingPurifiedDraft?>(null)
     private val playingPreviewPathState = MutableStateFlow<String?>(null)
     private val pendingBindState = MutableStateFlow<PendingCharacterBind?>(null)
-    private val toastMessageState = MutableStateFlow<String?>(null)
+    // English fork: a stream of messages. The previous version kept the message in a state that the
+    // display effect was keyed on and cleared, which cancelled each snackbar as it appeared.
+    private val toastMessageFlow = kotlinx.coroutines.flow.MutableSharedFlow<String>(
+        extraBufferCapacity = 8,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    )
+
+    /** A problem the reader has to act on. Shown in a dialog until dismissed. */
+    private val importErrorState = MutableStateFlow<String?>(null)
 
     private var pendingPermTarget: PendingPermissionTarget? = null
     private var returnToPrevAppAfterProjection: Boolean = false
@@ -333,7 +342,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun emitMessage(msg: String) {
-        toastMessageState.value = msg
+        toastMessageFlow.tryEmit(msg)
     }
 
     private fun requestMicAndRun(target: PendingPermissionTarget) {
@@ -419,11 +428,11 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    /** English fork: fetch one AO3 work's own EPUB download from its link and import it. */
+    /** English fork: fetch one AO3 work's own HTML download from its link, convert and import it. */
     private fun handleImportAo3Link(link: String) {
         val workId = com.voiceread.app.data.Ao3Importer.parseWorkId(link)
         if (workId == null) {
-            emitMessage(com.voiceread.app.data.Ao3Importer.explainBadLink(link))
+            importErrorState.value = com.voiceread.app.data.Ao3Importer.explainBadLink(link)
             return
         }
         lifecycleScope.launch {
@@ -431,17 +440,22 @@ class MainActivity : ComponentActivity() {
             importBookStatusState.value = "Downloading work $workId from AO3…"
             try {
                 val downloaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.voiceread.app.data.Ao3Importer.downloadEpub(workId, java.io.File(cacheDir, "ao3"))
+                    com.voiceread.app.data.Ao3Importer.downloadHtml(workId, java.io.File(cacheDir, "ao3"))
                 }
                 importBookStatusState.value = "Indexing chapters and scanning characters in “${downloaded.title}”…"
                 val book = try {
-                    appInstance.repository.importBookFromLocalFile(downloaded.file, downloaded.title)
+                    val html = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        downloaded.file.readText(Charsets.UTF_8)
+                    }
+                    appInstance.repository.importBookFromHtml(html, downloaded.title)
                 } finally {
                     downloaded.file.delete()
                 }
                 emitMessage("Imported “${book.title}” (${book.totalChapters} chapters) from AO3.")
             } catch (t: Throwable) {
-                emitMessage("AO3 import failed: ${t.message ?: t.javaClass.simpleName}")
+                val reason = t.message ?: t.javaClass.simpleName
+                com.voiceread.app.service.PerfLog.add("AO3 import of work $workId failed: $reason")
+                importErrorState.value = reason
             } finally {
                 isImportingBookState.value = false
                 importBookStatusState.value = ""
@@ -452,8 +466,8 @@ class MainActivity : ComponentActivity() {
     private fun handleImportBookUri(uri: Uri) {
         val displayName = resolveDisplayName(uri) ?: "Untitled book.txt"
         val ext = displayName.substringAfterLast('.', "").lowercase()
-        if (ext.isNotEmpty() && ext !in setOf("txt", "epub")) {
-            emitMessage("Only TXT and EPUB books are supported (.$ext files can't be read yet)")
+        if (ext.isNotEmpty() && ext !in setOf("txt", "epub", "html", "htm", "xhtml")) {
+            importErrorState.value = "Only TXT, EPUB and HTML books are supported (.$ext files can't be read yet)."
             return
         }
         lifecycleScope.launch {
@@ -463,7 +477,7 @@ class MainActivity : ComponentActivity() {
                 val book = appInstance.repository.importBookFromUri(uri, displayName)
                 emitMessage("Imported “${book.title}” (${book.totalChapters} chapters). Cast is ready.")
             } catch (t: Throwable) {
-                emitMessage("Import failed: ${t.message ?: t.javaClass.simpleName}")
+                importErrorState.value = "Import failed: ${t.message ?: t.javaClass.simpleName}"
             } finally {
                 isImportingBookState.value = false
                 importBookStatusState.value = ""
@@ -658,7 +672,7 @@ class MainActivity : ComponentActivity() {
         val pendingDraft by pendingDraftState.collectAsState()
         val playingPreviewPath by playingPreviewPathState.collectAsState()
         val pendingBind by pendingBindState.collectAsState()
-        val toastMsg by toastMessageState.collectAsState()
+        val importError by importErrorState.collectAsState()
         val audioCacheRevision by appInstance.audioCache.revision.collectAsState()
         var audioCacheBytes by remember { mutableStateOf(0L) }
 
@@ -668,11 +682,18 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(toastMsg) {
-            val m = toastMsg
-            if (!m.isNullOrBlank()) {
-                toastMessageState.value = null
-                snackbarHostState.showSnackbar(m)
+        LaunchedEffect(Unit) {
+            toastMessageFlow.collectLatest { m ->
+                if (m.isNotBlank()) {
+                    snackbarHostState.showSnackbar(
+                        message = m,
+                        duration = if (m.length > 60) {
+                            androidx.compose.material3.SnackbarDuration.Long
+                        } else {
+                            androidx.compose.material3.SnackbarDuration.Short
+                        }
+                    )
+                }
             }
         }
 
@@ -728,10 +749,12 @@ class MainActivity : ComponentActivity() {
                             onDismissPendingBind = { pendingBindState.value = null },
                             onImportBook = {
                                 bookPickerLauncher.launch(
-                                    arrayOf("text/plain", "application/epub+zip", "application/octet-stream", "*/*")
+                                    arrayOf("text/plain", "text/html", "application/epub+zip", "application/octet-stream", "*/*")
                                 )
                             },
                             onImportAo3Link = { link -> handleImportAo3Link(link) },
+                            importError = importError,
+                            onDismissImportError = { importErrorState.value = null },
                             onOpenBook = { book -> subRouteState.value = SubRoute.Reader(book.id) },
                             onOpenCast = { book -> subRouteState.value = SubRoute.CastMapping(book.id, returnToReader = false) },
                             onDeleteBook = { book ->
@@ -959,6 +982,8 @@ class MainActivity : ComponentActivity() {
         onDismissPendingBind: () -> Unit,
         onImportBook: () -> Unit,
         onImportAo3Link: (String) -> Unit,
+        importError: String?,
+        onDismissImportError: () -> Unit,
         onOpenBook: (BookEntity) -> Unit,
         onOpenCast: (BookEntity) -> Unit,
         onDeleteBook: (BookEntity) -> Unit,
@@ -1027,6 +1052,8 @@ class MainActivity : ComponentActivity() {
                             importStatus = importStatus,
                             onImportBookClick = onImportBook,
                             onImportAo3Link = onImportAo3Link,
+                            importError = importError,
+                            onDismissImportError = onDismissImportError,
                             onOpenBook = onOpenBook,
                             onOpenCast = onOpenCast,
                             onDeleteBook = onDeleteBook

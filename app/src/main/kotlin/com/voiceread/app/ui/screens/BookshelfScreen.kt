@@ -57,6 +57,8 @@ fun BookshelfScreen(
     importStatus: String,
     onImportBookClick: () -> Unit,
     onImportAo3Link: (String) -> Unit = {},
+    importError: String? = null,
+    onDismissImportError: () -> Unit = {},
     onOpenBook: (BookEntity) -> Unit,
     onOpenCast: (BookEntity) -> Unit,
     onDeleteBook: (BookEntity) -> Unit,
@@ -73,8 +75,9 @@ fun BookshelfScreen(
             text = {
                 Column {
                     Text(
-                        "Paste the link to one work on Archive of Our Own. The app downloads that work's EPUB " +
-                            "from AO3. Works limited to logged-in users can't be fetched this way.",
+                        "Paste the link to one work on Archive of Our Own. The app asks AO3 for that work's " +
+                            "HTML download and converts it. If AO3 refuses, download the HTML in your browser " +
+                            "and use Import book instead.",
                         fontSize = 13.sp
                     )
                     Spacer(Modifier.height(10.dp))
@@ -99,6 +102,17 @@ fun BookshelfScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAo3Dialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (importError != null) {
+        AlertDialog(
+            onDismissRequest = onDismissImportError,
+            title = { Text("Couldn't import") },
+            text = { Text(importError, fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(onClick = onDismissImportError) { Text("OK") }
             }
         )
     }

@@ -152,7 +152,7 @@ object EpubChapterLoader {
     )
     private val ENTITY_REGEX = Regex("""&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,10});""")
 
-    private fun decodeEntities(s: String): String {
+    internal fun decodeEntities(s: String): String {
         if ('&' !in s) return s
         return ENTITY_REGEX.replace(s) { m ->
             val body = m.groupValues[1]

@@ -9,9 +9,14 @@ import java.net.URLDecoder
 /**
  * English fork: imports one work from Archive of Our Own (AO3) from its link.
  *
- * AO3 offers every work as an EPUB through the Download button on the work's page. This asks for
- * that same file. It makes one request per import, on the user's tap, and never walks series,
- * bookmarks or listings: AO3 asks people not to bulk-download, and rate-limits those who do.
+ * AO3 offers every work as a file through the Download button on the work's page. This asks for
+ * the HTML version of that file, which the app then converts (see HtmlBookConverter). HTML is used
+ * because, since AO3 reopened on 15 November 2026 after a security incident, it is the only
+ * download format switched on; EPUB, PDF, MOBI and AZW3 are disabled until further notice.
+ *
+ * It makes one request per import, on the user's tap, with an honest User-Agent, and never walks
+ * series, bookmarks or listings: AO3 asks people not to bulk-download, and rate-limits those who
+ * do. If AO3 answers with a bot check, the import stops and says so. It does not try to get past it.
  *
  * Works that are restricted to logged-in AO3 users cannot be fetched, because the app has no
  * AO3 account. The error message tells the reader to download the EPUB in a browser instead.
@@ -53,13 +58,13 @@ object Ao3Importer {
     }
 
     /**
-     * Downloads the work's EPUB into [destDir]. Blocking: call it off the main thread.
+     * Downloads the work's HTML file into [destDir]. Blocking: call it off the main thread.
      * @throws Ao3Exception with a message meant to be shown to the reader.
      */
-    fun downloadEpub(workId: String, destDir: File): Downloaded {
+    fun downloadHtml(workId: String, destDir: File): Downloaded {
         destDir.mkdirs()
-        val dst = File(destDir, "ao3_$workId.epub")
-        var url = URL("https://archiveofourown.org/downloads/$workId/work.epub")
+        val dst = File(destDir, "ao3_$workId.html")
+        var url = URL("https://archiveofourown.org/downloads/$workId/work.html")
         var conn: HttpURLConnection? = null
         try {
             var code = -1
@@ -69,7 +74,7 @@ object Ao3Importer {
                     readTimeout = 60_000
                     instanceFollowRedirects = false
                     setRequestProperty("User-Agent", USER_AGENT)
-                    setRequestProperty("Accept", "application/epub+zip, */*;q=0.5")
+                    setRequestProperty("Accept", "text/html, */*;q=0.5")
                 }
                 code = c.responseCode
                 if (code in 301..303 || code == 307 || code == 308) {
@@ -90,7 +95,7 @@ object Ao3Importer {
                 code == 401 -> throw Ao3Exception(RESTRICTED_MESSAGE)
                 code == 403 || code in 500..599 -> throw Ao3Exception(
                     "AO3 didn't allow the automatic download (HTTP $code). It may be busy or checking for bots. " +
-                        "Use the Download button on the work's page in your browser, then import the EPUB file."
+                        BROWSER_ROUTE
                 )
                 code !in 200..299 -> throw Ao3Exception("AO3 answered with HTTP $code.")
             }
@@ -108,18 +113,31 @@ object Ao3Importer {
                     }
                 }
             }
-            if (!isZip(dst)) {
-                // AO3 answers some refusals with an ordinary web page and a 200 status
-                val head = runCatching { dst.readText(Charsets.UTF_8).take(4000) }.getOrDefault("")
+            val head = runCatching {
+                dst.inputStream().use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    val n = input.read(buf)
+                    if (n > 0) String(buf, 0, n, Charsets.UTF_8) else ""
+                }
+            }.getOrDefault("")
+            val problem = when {
+                looksLikeLogin(head) || head.contains("only available to registered users", ignoreCase = true) ->
+                    RESTRICTED_MESSAGE
+                // a bot check page: stop here, do not try to get past it
+                head.contains("challenge-platform", ignoreCase = true) ||
+                    head.contains("cf-chl", ignoreCase = true) ||
+                    head.contains("Just a moment", ignoreCase = true) ->
+                    "AO3 is checking that requests come from a person, and the app can't answer that. $BROWSER_ROUTE"
+                !head.contains("<html", ignoreCase = true) && !head.contains("<!doctype", ignoreCase = true) ->
+                    "AO3 sent something that isn't the work's HTML file. $BROWSER_ROUTE"
+                // the work's own file carries its chapters block; an error page does not
+                total < 64 * 1024 && !dst.readText(Charsets.UTF_8).contains("id=\"chapters\"") ->
+                    "AO3 answered with a page that isn't the work itself (it may be an error or maintenance notice). $BROWSER_ROUTE"
+                else -> null
+            }
+            if (problem != null) {
                 dst.delete()
-                throw Ao3Exception(
-                    if (looksLikeLogin(head) || head.contains("only available to registered users", ignoreCase = true)) {
-                        RESTRICTED_MESSAGE
-                    } else {
-                        "AO3 sent a web page instead of the EPUB. Use the Download button on the work's page " +
-                            "in your browser, then import the EPUB file."
-                    }
-                )
+                throw Ao3Exception(problem)
             }
             val title = titleFromContentDisposition(active.getHeaderField("Content-Disposition"))
                 ?: titleFromPath(url.path)
@@ -136,20 +154,15 @@ object Ao3Importer {
         }
     }
 
+    private const val BROWSER_ROUTE =
+        "Open the work in your browser, tap Download, choose HTML, then use Import book here and pick that file."
+
     private const val RESTRICTED_MESSAGE =
         "This work is only visible to logged-in AO3 users, so the app can't fetch it. " +
-            "Sign in to AO3 in your browser, use the work's Download button, then import the EPUB file."
+            "Sign in to AO3 in your browser, tap Download on the work, choose HTML, then use Import book here and pick that file."
 
     private fun looksLikeLogin(text: String): Boolean =
         text.contains("/users/login", ignoreCase = true) || text.contains("restricted=true", ignoreCase = true)
-
-    private fun isZip(file: File): Boolean {
-        if (file.length() < 4) return false
-        file.inputStream().use { s ->
-            val b = ByteArray(2)
-            return s.read(b) == 2 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()
-        }
-    }
 
     private val FILENAME_STAR = Regex("""filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)""")
     private val FILENAME_PLAIN = Regex("""filename\s*=\s*"?([^";]+)"?""")
@@ -174,5 +187,6 @@ object Ao3Importer {
         runCatching { URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrDefault(value)
 
     private fun cleanTitle(raw: String): String? =
-        raw.trim().trim('"').removeSuffix(".epub").removeSuffix(".EPUB").replace('_', ' ').trim().takeIf { it.isNotEmpty() }
+        raw.trim().trim('"').replace(Regex("""\.(?:html?|epub)$""", RegexOption.IGNORE_CASE), "")
+            .replace('_', ' ').trim().takeIf { it.isNotEmpty() }
 }
