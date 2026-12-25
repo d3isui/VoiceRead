@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +59,7 @@ fun BookshelfScreen(
     importStatus: String,
     onImportBookClick: () -> Unit,
     onImportAo3Link: (String) -> Unit = {},
+    onImportPastedText: (title: String, text: String) -> Unit = { _, _ -> },
     importError: String? = null,
     onDismissImportError: () -> Unit = {},
     onOpenBook: (BookEntity) -> Unit,
@@ -67,6 +70,64 @@ fun BookshelfScreen(
     val colors = LocalVoiceReadColors.current
     var showAo3Dialog by remember { mutableStateOf(false) }
     var ao3Link by remember { mutableStateOf("") }
+    var showPasteDialog by remember { mutableStateOf(false) }
+    var pasteTitle by remember { mutableStateOf("") }
+    var pasteText by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+
+    if (showPasteDialog) {
+        AlertDialog(
+            onDismissRequest = { showPasteDialog = false },
+            title = { Text("Paste text") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = pasteTitle,
+                        onValueChange = { pasteTitle = it },
+                        singleLine = true,
+                        label = { Text("Title (optional)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = pasteText,
+                        onValueChange = { pasteText = it },
+                        label = { Text("Text") },
+                        maxLines = 8,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 120.dp, max = 220.dp)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { clipboard.getText()?.text?.let { pasteText = it } }
+                        ) { Text("Paste from clipboard") }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (pasteText.isEmpty()) "" else "${pasteText.length} characters",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = pasteText.isNotBlank(),
+                    onClick = {
+                        showPasteDialog = false
+                        onImportPastedText(pasteTitle.trim(), pasteText)
+                        pasteTitle = ""
+                        pasteText = ""
+                    }
+                ) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     if (showAo3Dialog) {
         AlertDialog(
@@ -160,20 +221,28 @@ fun BookshelfScreen(
         }
 
         Spacer(Modifier.height(10.dp))
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = colors.accentSoft,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(enabled = !isImporting) { showAo3Dialog = true }
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.Add, null, tint = colors.accent, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Import from an AO3 link", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(
+                "AO3 link" to { showAo3Dialog = true },
+                "Paste text" to { showPasteDialog = true }
+            ).forEach { (label, open) ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.accentSoft,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(enabled = !isImporting, onClick = open)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Rounded.Add, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(label, color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
             }
         }
 

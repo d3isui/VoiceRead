@@ -50,6 +50,24 @@ class VoiceReadRepository(
         importBookFromLocalFile(dst, displayName.substringBeforeLast('.'))
     }
 
+    /** English fork: saves pasted text as a TXT book and imports it. */
+    suspend fun importBookFromText(title: String, text: String): BookEntity = withContext(Dispatchers.IO) {
+        val body = text.replace("\r\n", "\n").replace('\r', '\n').trim()
+        require(body.isNotEmpty()) { "There is no text to import." }
+        val name = title.trim().ifBlank {
+            // no title given: use the start of the first line
+            body.lineSequence().first().trim().take(40).ifBlank { "Pasted text" }
+        }
+        val file = File(booksDir, "paste_${UUID.randomUUID().toString().take(8)}.txt")
+        try {
+            file.writeText(body + "\n", Charsets.UTF_8)
+            importBookFromLocalFile(file, name)
+        } catch (t: Throwable) {
+            file.delete()
+            throw t
+        }
+    }
+
     /** English fork: converts a single-file HTML book to EPUB inside the library folder and imports it. */
     suspend fun importBookFromHtml(html: String, fallbackTitle: String): BookEntity = withContext(Dispatchers.IO) {
         val epub = File(booksDir, "html_${UUID.randomUUID().toString().take(8)}.epub")

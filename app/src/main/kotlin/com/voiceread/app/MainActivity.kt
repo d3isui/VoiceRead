@@ -463,6 +463,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** English fork: import text the reader pasted in. */
+    private fun handleImportPastedText(title: String, text: String) {
+        lifecycleScope.launch {
+            isImportingBookState.value = true
+            importBookStatusState.value = "Importing pasted text…"
+            try {
+                val book = appInstance.repository.importBookFromText(title, text)
+                emitMessage("Imported “${book.title}”.")
+            } catch (t: Throwable) {
+                importErrorState.value = "Import failed: ${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                isImportingBookState.value = false
+                importBookStatusState.value = ""
+            }
+        }
+    }
+
     private fun handleImportBookUri(uri: Uri) {
         val displayName = resolveDisplayName(uri) ?: "Untitled book.txt"
         val ext = displayName.substringAfterLast('.', "").lowercase()
@@ -753,6 +770,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             onImportAo3Link = { link -> handleImportAo3Link(link) },
+                            onImportPastedText = { title, text -> handleImportPastedText(title, text) },
                             importError = importError,
                             onDismissImportError = { importErrorState.value = null },
                             onOpenBook = { book -> subRouteState.value = SubRoute.Reader(book.id) },
@@ -982,6 +1000,7 @@ class MainActivity : ComponentActivity() {
         onDismissPendingBind: () -> Unit,
         onImportBook: () -> Unit,
         onImportAo3Link: (String) -> Unit,
+        onImportPastedText: (String, String) -> Unit,
         importError: String?,
         onDismissImportError: () -> Unit,
         onOpenBook: (BookEntity) -> Unit,
@@ -1052,6 +1071,7 @@ class MainActivity : ComponentActivity() {
                             importStatus = importStatus,
                             onImportBookClick = onImportBook,
                             onImportAo3Link = onImportAo3Link,
+                            onImportPastedText = onImportPastedText,
                             importError = importError,
                             onDismissImportError = onDismissImportError,
                             onOpenBook = onOpenBook,
