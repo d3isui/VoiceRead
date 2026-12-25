@@ -63,9 +63,16 @@ static ggml_backend_buffer_type_t wctx_find_cpu_repack_buft(ggml_backend_t backe
     const char * bname = ggml_backend_name(backend);
     if (!bname || strcmp(bname, "CPU") != 0) return NULL;
     // Runtime verify ARM64 NEON + (i8mm or dotprod) so repack tensor->extra is always valid
+#if defined(__aarch64__) || defined(__arm__) || defined(_M_ARM64) || defined(_M_ARM)
     if (!ggml_cpu_has_neon() || (!ggml_cpu_has_matmul_int8() && !ggml_cpu_has_dotprod())) {
         return NULL;
     }
+#else
+    // English fork: on a PC these checks always said "no", so the answer is the same. Not calling
+    // them lets the PC companion load its processor backend at run time (GGML_BACKEND_DL), where
+    // the ggml_cpu_has_* functions are not linked into the program.
+    return NULL;
+#endif
     ggml_backend_dev_t dev = ggml_backend_get_device(backend);
     ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : NULL;
     if (!reg) return NULL;
