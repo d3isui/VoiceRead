@@ -32,6 +32,10 @@ In the phone app: Models -> PC companion
 
 Turn the switch off to go back to generating on the phone.
 
+**More than one PC:** run the companion on each one. Every PC shows its own address and pairing
+code. In the app tap **Add a PC** for each, then tap the one you want to use. **Check all** shows
+which of them are running right now.
+
 ## What "local network only" means here
 
 - The server refuses any device whose address is not a home-network address

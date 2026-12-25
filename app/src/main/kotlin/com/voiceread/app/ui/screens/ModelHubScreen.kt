@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -58,6 +59,7 @@ import com.voiceread.app.service.ModelPackUiState
 import com.voiceread.app.service.PerfLog
 import com.voiceread.app.service.PerfSettings
 import com.voiceread.companion.CompanionClient
+import com.voiceread.companion.SavedPcs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -270,10 +272,32 @@ private fun PcCompanionCard(
     val settings = remember { CompanionSettings.of(context) }
     val state by settings.state.collectAsState()
     val scope = rememberCoroutineScope()
-    var address by remember { mutableStateOf(state.address) }
-    var code by remember { mutableStateOf(state.pairingCode) }
+    // which saved PC the form below is showing: EDITOR_CLOSED, EDITOR_NEW, or its place in the list
+    var editing by remember { mutableStateOf(if (state.pcs.isEmpty()) EDITOR_NEW else EDITOR_CLOSED) }
+    var name by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
-    var testing by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    // what "Check all" found, by address
+    var found by remember { mutableStateOf(mapOf<String, String>()) }
+
+    val restartEngine = { if (ttsProcessAlive) onRestartEngine() }
+    val openEditor = { index: Int ->
+        val pc = state.pcs.getOrNull(index)
+        name = pc?.name.orEmpty()
+        address = pc?.address.orEmpty()
+        code = pc?.pairingCode.orEmpty()
+        result = ""
+        editing = index
+    }
+    val choose = { index: Int ->
+        if (index != state.selected) {
+            settings.select(index)
+            result = ""
+            restartEngine()
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -295,66 +319,161 @@ private fun PcCompanionCard(
                 Switch(
                     checked = state.enabled,
                     onCheckedChange = { on ->
-                        settings.update(on, address, code)
-                        if (ttsProcessAlive) onRestartEngine()
+                        settings.setEnabled(on)
+                        restartEngine()
                     }
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = address,
-                onValueChange = { address = it },
-                singleLine = true,
-                label = { Text("Address shown on the PC") },
-                placeholder = { Text("192.168.1.20:8765") },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = code,
-                onValueChange = { code = it },
-                singleLine = true,
-                label = { Text("Pairing code") },
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
-                    enabled = !testing && address.isNotBlank(),
-                    onClick = {
-                        settings.update(state.enabled, address, code)
-                        if (ttsProcessAlive) onRestartEngine()
-                        testing = true
-                        result = "Connecting…"
-                        val a = address
-                        val c = code
-                        scope.launch {
-                            result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val client = CompanionClient(a, c)
-                                    "Connected to ${client.host}. The PC has ${client.modelId()} loaded."
-                                }.getOrElse { it.message ?: "Couldn't connect." }
-                            }
-                            testing = false
+            if (state.pcs.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                state.pcs.forEachIndexed { index, pc ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { choose(index) }
+                    ) {
+                        RadioButton(selected = index == state.selected, onClick = { choose(index) })
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(pc.name, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            val note = found[pc.address]
+                            Text(
+                                if (note == null) pc.address else pc.address + " · " + note,
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp
+                            )
                         }
+                        TextButton(onClick = { openEditor(index) }) { Text("Edit") }
                     }
-                ) { Text("Save and test") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (state.pcs.size < SavedPcs.MAX) {
+                        TextButton(enabled = editing != EDITOR_NEW, onClick = { openEditor(EDITOR_NEW) }) { Text("Add a PC") }
+                    }
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            val list = state.pcs
+                            busy = true
+                            result = "Checking…"
+                            scope.launch {
+                                found = withContext(Dispatchers.IO) {
+                                    list.associate { pc ->
+                                        pc.address to runCatching {
+                                            "ready, " + CompanionClient(pc.address, pc.pairingCode).modelId()
+                                        }.getOrElse { e ->
+                                            if (e.message.orEmpty().contains("pairing code")) "wrong pairing code" else "not answering"
+                                        }
+                                    }
+                                }
+                                result = ""
+                                busy = false
+                            }
+                        }
+                    ) { Text("Check all") }
+                }
             }
+
+            if (editing != EDITOR_CLOSED) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (editing == EDITOR_NEW) "Add a PC" else "Edit PC",
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("Name (optional)") },
+                    placeholder = { Text("Gaming PC") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    singleLine = true,
+                    label = { Text("Address shown on the PC") },
+                    placeholder = { Text("192.168.1.20:8765") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    singleLine = true,
+                    label = { Text("Pairing code shown on that PC") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        enabled = !busy && address.isNotBlank(),
+                        onClick = {
+                            val a = address
+                            val c = code
+                            val saved = settings.save(editing, name, a, c)
+                            if (saved < 0) {
+                                result = "The list is full. Remove a PC first."
+                            } else {
+                                restartEngine()
+                                editing = EDITOR_CLOSED
+                                found = found - a
+                                busy = true
+                                result = "Connecting…"
+                                scope.launch {
+                                    val answer = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val client = CompanionClient(a, c)
+                                            "Connected to ${client.host}. The PC has ${client.modelId()} loaded."
+                                        }
+                                    }
+                                    result = answer.getOrElse { it.message ?: "Couldn't connect." }
+                                    // it is saved either way; on a failure show the form again so it can be corrected
+                                    if (answer.isFailure && editing == EDITOR_CLOSED) editing = saved
+                                    busy = false
+                                }
+                            }
+                        }
+                    ) { Text("Save and test") }
+                    if (state.pcs.isNotEmpty()) {
+                        TextButton(onClick = { editing = EDITOR_CLOSED; result = "" }) { Text("Cancel") }
+                    }
+                    if (editing >= 0) {
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                val left = settings.remove(editing)
+                                restartEngine()
+                                result = ""
+                                if (left == 0) openEditor(EDITOR_NEW) else editing = EDITOR_CLOSED
+                            }
+                        ) { Text("Remove") }
+                    }
+                }
+            }
+
             if (result.isNotBlank()) {
                 Text(result, color = colors.textPrimary, fontSize = 12.5.sp)
             }
             if (state.enabled && !state.isUsable) {
                 Text(
-                    "Fill in the address and pairing code, then tap Save and test. Until then the phone's own engine is used.",
+                    "Add a PC with its address and pairing code, then tap Save and test. Until then the phone's own engine is used.",
                     color = colors.textSecondary,
                     fontSize = 11.5.sp
                 )
+            } else if (state.enabled && state.pcs.size > 1) {
+                Text("Speech comes from ${state.name}.", color = colors.textSecondary, fontSize = 11.5.sp)
             }
         }
     }
 }
+
+private const val EDITOR_CLOSED = -2
+private const val EDITOR_NEW = -1
 
 /**
  * English fork: speed options for the Qwen3 engine and a log of how long each line took.
