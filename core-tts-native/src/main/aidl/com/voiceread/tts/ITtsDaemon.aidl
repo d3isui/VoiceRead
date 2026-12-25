@@ -50,4 +50,5 @@ interface ITtsDaemon {
     void releaseAndKill();
     String getLastError();
     String getEngineInfo();
+    boolean ensureRemoteLoaded(String address, String pairingCode);
 }

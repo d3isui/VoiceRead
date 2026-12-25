@@ -1164,6 +1164,8 @@ class MainActivity : ComponentActivity() {
         var scriptReloadToken by remember { mutableIntStateOf(0) }
         var chapterCachedCount by remember(bookId) { mutableIntStateOf(0) }
 
+        val companionState by com.voiceread.app.service.CompanionSettings.of(appInstance).state.collectAsState()
+
         val downloadedEngines = remember(modelPacks) {
             modelPacks
                 .filter { it.category == com.voiceread.app.service.ModelPackCategory.TTS_CORE && it.isDownloaded }
@@ -1257,7 +1259,11 @@ class MainActivity : ComponentActivity() {
             playback = playbackState,
             themeMode = themeMode,
             chapterCachedCount = chapterCachedCount,
-            activeTtsEngineId = activeTtsEngineId,
+            activeTtsEngineId = if (companionState.isUsable) {
+                com.voiceread.app.service.ModelDownloadManager.PACK_TTS_PC
+            } else {
+                activeTtsEngineId
+            },
             downloadedEngines = downloadedEngines,
             onBack = onBack,
             onSelectChapter = { idx ->

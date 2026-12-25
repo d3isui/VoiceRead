@@ -52,6 +52,9 @@ static void print_usage(const char * prog) {
             "  --alias <name>          Report this model id instead of the GGUF file name\n"
             "  --host <ip>             Listen address (default: 127.0.0.1)\n"
             "  --port <n>              Listen port (default: 8080)\n"
+            "  --api-key <key>         Require \"Authorization: Bearer <key>\" on every route but /health\n"
+            "                          (the TTS_API_KEY environment variable is used when this is absent)\n"
+            "  --lan-only              Refuse clients outside loopback, private and link-local addresses\n"
             "  --lang <name>           Language label when a request omits one (default: auto)\n"
             "  --max-batch <n>         Concurrent requests batched on the GPU (default: 1)\n"
             "  --no-fa                 Disable flash attention\n"
@@ -95,6 +98,10 @@ int main(int argc, char ** argv) {
             cfg.host = argv[++i];
         } else if (!std::strcmp(arg, "--port") && i + 1 < argc) {
             cfg.port = std::atoi(argv[++i]);
+        } else if (!std::strcmp(arg, "--api-key") && i + 1 < argc) {
+            cfg.api_key = argv[++i];
+        } else if (!std::strcmp(arg, "--lan-only")) {
+            cfg.lan_only = true;
         } else if (!std::strcmp(arg, "--lang") && i + 1 < argc) {
             lang = argv[++i];
         } else if (!std::strcmp(arg, "--no-fa")) {
@@ -114,6 +121,12 @@ int main(int argc, char ** argv) {
     if (!talker_path || !codec_path) {
         print_usage(argv[0]);
         return 1;
+    }
+    if (cfg.api_key.empty()) {
+        const char * env_key = std::getenv("TTS_API_KEY");
+        if (env_key && env_key[0]) {
+            cfg.api_key = env_key;
+        }
     }
     if (device && !backend_check_device(device)) {
         print_usage(argv[0]);

@@ -51,6 +51,9 @@ class ModelDownloadManager(context: Context) {
         const val PACK_TTS_CUSTOM_VITS = "tts_custom_vits"
         const val PACK_TTS_17B_HQ = "tts_qwen3_17b_hq"
         const val PACK_TTS_06B = "tts_qwen3_06b"
+
+        /** English fork: not a download. Speech comes from the PC companion on the local network. */
+        const val PACK_TTS_PC = "tts_pc_companion"
         private const val PREFS_NAME = "voiceread_model_prefs"
         private const val KEY_ACTIVE_TTS = "active_tts_engine"
 
@@ -64,6 +67,7 @@ class ModelDownloadManager(context: Context) {
             PACK_TTS_CUSTOM_VITS -> "Built-in Chinese engine"
             PACK_TTS_17B_HQ -> "Qwen3-TTS 1.7B"
             PACK_TTS_06B -> "Qwen3-TTS 0.6B"
+            PACK_TTS_PC -> "PC companion"
             else -> "Offline speech engine"
         }
 
@@ -71,6 +75,7 @@ class ModelDownloadManager(context: Context) {
             PACK_TTS_CUSTOM_VITS -> "Chinese"
             PACK_TTS_17B_HQ -> "Qwen3 1.7B"
             PACK_TTS_06B -> "Qwen3 0.6B"
+            PACK_TTS_PC -> "PC"
             else -> "Local"
         }
 
@@ -105,6 +110,8 @@ class ModelDownloadManager(context: Context) {
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    // declared first: the properties below may ask which engine is active while they initialise
+    private val companionSettings = CompanionSettings.of(context)
     val modelsRoot = File(context.filesDir, "models").apply { mkdirs() }
 
     private val _packs = MutableStateFlow(buildInitialPacks())
@@ -121,7 +128,8 @@ class ModelDownloadManager(context: Context) {
 
     init {
         val effective = resolveEffectiveTtsEngineId()
-        if (effective != _activeTtsEngineId.value) {
+        // the PC companion is a switch, not a saved engine choice
+        if (effective != PACK_TTS_PC && effective != _activeTtsEngineId.value) {
             _activeTtsEngineId.value = effective
         }
     }
@@ -170,6 +178,8 @@ class ModelDownloadManager(context: Context) {
     fun is06bReady(): Boolean = talker06bFile().isFile && codec17bFile().isFile
 
     fun resolveEffectiveTtsEngineId(): String {
+        // English fork: the PC companion, when switched on and filled in, takes over from the phone
+        if (companionSettings.state.value.isUsable) return PACK_TTS_PC
         val pref = _activeTtsEngineId.value
         if (pref == PACK_TTS_CUSTOM_VITS && isCustomVitsReady()) return PACK_TTS_CUSTOM_VITS
         if (pref == PACK_TTS_17B_HQ && is17bReady()) return PACK_TTS_17B_HQ
@@ -184,6 +194,7 @@ class ModelDownloadManager(context: Context) {
     fun activeTtsTierTag(): String = when (resolveEffectiveTtsEngineId()) {
         PACK_TTS_CUSTOM_VITS -> "custom_vits"
         PACK_TTS_06B -> "06b"
+        PACK_TTS_PC -> "pc"
         else -> "17b"
     }
 
@@ -205,6 +216,7 @@ class ModelDownloadManager(context: Context) {
             }
         }
         PACK_TTS_06B -> "qwen06b_v1"
+        PACK_TTS_PC -> "pc_v1"
         else -> "qwen17b_v1"
     }
 
@@ -219,7 +231,8 @@ class ModelDownloadManager(context: Context) {
         prefs.edit().putString(KEY_ACTIVE_TTS, packId).apply()
     }
 
-    fun isTtsCoreReady(): Boolean = isCustomVitsReady() || is17bReady() || is06bReady()
+    fun isTtsCoreReady(): Boolean =
+        companionSettings.state.value.isUsable || isCustomVitsReady() || is17bReady() || is06bReady()
     fun isDirectorReady(): Boolean = directorLlmFile().isFile
 
     private fun isPackDownloaded(pack: ModelPackUiState): Boolean {
@@ -235,7 +248,8 @@ class ModelDownloadManager(context: Context) {
             pack.copy(isDownloaded = isPackDownloaded(pack))
         }
         val effective = resolveEffectiveTtsEngineId()
-        if (effective != _activeTtsEngineId.value) {
+        // the PC companion is a switch, not a saved engine choice
+        if (effective != PACK_TTS_PC && effective != _activeTtsEngineId.value) {
             _activeTtsEngineId.value = effective
         }
     }

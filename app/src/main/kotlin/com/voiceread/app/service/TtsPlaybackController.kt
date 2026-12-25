@@ -231,6 +231,10 @@ class TtsPlaybackController(
                         modelManager.customVitsModelDir().absolutePath,
                         CUSTOM_VITS_ENGINE_TYPE
                     )
+                ModelDownloadManager.PACK_TTS_PC -> {
+                    val companion = CompanionSettings.of(context).state.value
+                    d.ensureRemoteLoaded(companion.address, companion.pairingCode)
+                }
                 else ->
                     d.ensureModelLoaded(
                         modelManager.activeTalkerGgufFile().absolutePath,
@@ -264,8 +268,10 @@ class TtsPlaybackController(
         val nativeErr = if (loadErrorDetail.isBlank()) {
             runCatching { d.lastError }.getOrDefault("")
         } else ""
-        val reason = loadErrorDetail.ifBlank { nativeErr.take(80) }
+        val isPc = engineId == ModelDownloadManager.PACK_TTS_PC
+        val reason = loadErrorDetail.ifBlank { if (isPc) nativeErr else nativeErr.take(80) }
         val hint = when {
+            isPc -> reason.ifBlank { "Can't use the PC companion. Check it on the Models tab." }
             engineId == ModelDownloadManager.PACK_TTS_CUSTOM_VITS && !modelManager.isCustomVitsReady() ->
                 "Model files are missing. Import the pack on the Models tab."
             engineId != ModelDownloadManager.PACK_TTS_CUSTOM_VITS &&
@@ -818,7 +824,7 @@ class TtsPlaybackController(
                     val useTranscript = perfSettings.state.value.useTranscript
                     val refTextArg = if (useTranscript) assigned.refText else ""
                     val codesArg = if (useTranscript) codesPath else ""
-                    val transcriptMode = refTextArg.isNotBlank() && codesArg.isNotBlank()
+                    val transcriptMode = refTextArg.isNotBlank() && (codesArg.isNotBlank() || tierTag == "pc")
                     val repPenalty = if (transcriptMode) 1.5f else 1.25f
 
                     val synthStartMs = SystemClock.elapsedRealtime()
@@ -1060,7 +1066,7 @@ class TtsPlaybackController(
                 val useTranscript = perfSettings.state.value.useTranscript
                 val refTextArg = if (useTranscript) assigned.refText else ""
                 val codesArg = if (useTranscript) codesPath else ""
-                val transcriptMode = refTextArg.isNotBlank() && codesArg.isNotBlank()
+                val transcriptMode = refTextArg.isNotBlank() && (codesArg.isNotBlank() || tierTag == "pc")
                 val repPenalty = if (transcriptMode) 1.5f else 1.25f
                 val synthStartMs = SystemClock.elapsedRealtime()
                 val firstChunkMs = AtomicLong(-1L)
@@ -1254,7 +1260,8 @@ class TtsPlaybackController(
         tierTag: String,
         showHint: Boolean
     ): Pair<String, String> {
-        if (tierTag == "custom_vits") return "" to ""
+        // the PC companion builds its own voiceprint from the clip the phone uploads
+        if (tierTag == "custom_vits" || tierTag == "pc") return "" to ""
         val tierSpkFile = if (tierTag == "fast") {
             File(assigned.dirPath, "openvoice_se.bin")
         } else {

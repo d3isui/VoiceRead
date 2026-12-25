@@ -28,11 +28,14 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,9 +53,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voiceread.app.service.ModelDownloadManager
 import com.voiceread.app.service.ModelPackCategory
+import com.voiceread.app.service.CompanionSettings
 import com.voiceread.app.service.ModelPackUiState
 import com.voiceread.app.service.PerfLog
 import com.voiceread.app.service.PerfSettings
+import com.voiceread.companion.CompanionClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
 
 /**
@@ -190,6 +198,14 @@ fun ModelHubScreen(
             }
         }
 
+        // English fork: generate speech on a computer in the same home network
+        item {
+            PcCompanionCard(
+                ttsProcessAlive = ttsProcessAlive,
+                onRestartEngine = onReleaseTtsMemory
+            )
+        }
+
         // English fork: speed options and timing log
         item {
             PerformanceCard(
@@ -236,6 +252,106 @@ fun ModelHubScreen(
                 },
                 onDelete = { onDeletePack(pack.id) }
             )
+        }
+    }
+}
+
+/**
+ * English fork: settings for the PC companion. When it is on and filled in, the PC generates the
+ * speech and the phone plays and caches it. Only local-network addresses are accepted.
+ */
+@Composable
+private fun PcCompanionCard(
+    ttsProcessAlive: Boolean,
+    onRestartEngine: () -> Unit
+) {
+    val colors = LocalVoiceReadColors.current
+    val context = LocalContext.current
+    val settings = remember { CompanionSettings.of(context) }
+    val state by settings.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var address by remember { mutableStateOf(state.address) }
+    var code by remember { mutableStateOf(state.pairingCode) }
+    var result by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        border = BorderStroke(0.75.dp, colors.hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("PC companion", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Let a computer on your home network generate the speech. Local network only.",
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = state.enabled,
+                    onCheckedChange = { on ->
+                        settings.update(on, address, code)
+                        if (ttsProcessAlive) onRestartEngine()
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = address,
+                onValueChange = { address = it },
+                singleLine = true,
+                label = { Text("Address shown on the PC") },
+                placeholder = { Text("192.168.1.20:8765") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it },
+                singleLine = true,
+                label = { Text("Pairing code") },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    enabled = !testing && address.isNotBlank(),
+                    onClick = {
+                        settings.update(state.enabled, address, code)
+                        if (ttsProcessAlive) onRestartEngine()
+                        testing = true
+                        result = "Connecting…"
+                        val a = address
+                        val c = code
+                        scope.launch {
+                            result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val client = CompanionClient(a, c)
+                                    "Connected to ${client.host}. The PC has ${client.modelId()} loaded."
+                                }.getOrElse { it.message ?: "Couldn't connect." }
+                            }
+                            testing = false
+                        }
+                    }
+                ) { Text("Save and test") }
+            }
+            if (result.isNotBlank()) {
+                Text(result, color = colors.textPrimary, fontSize = 12.5.sp)
+            }
+            if (state.enabled && !state.isUsable) {
+                Text(
+                    "Fill in the address and pairing code, then tap Save and test. Until then the phone's own engine is used.",
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
         }
     }
 }

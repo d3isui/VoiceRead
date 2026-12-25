@@ -104,7 +104,70 @@ struct tts_backend {
 struct server_config {
     std::string host = "127.0.0.1";
     int         port = 8080;
+    // When set, every route except GET /health requires the header
+    // "Authorization: Bearer <api_key>". Meant as a pairing code for a
+    // server that listens beyond loopback.
+    std::string api_key;
+    // Refuse any client whose address is outside loopback, the private
+    // ranges (10/8, 172.16/12, 192.168/16, fc00::/7) and link-local
+    // (169.254/16, fe80::/10), so the server only ever answers the local network.
+    bool lan_only = false;
 };
+
+// True for loopback, private and link-local addresses, in the textual form
+// cpp-httplib reports (IPv4 dotted quad, IPv6 with an optional %scope, or an
+// IPv4-mapped IPv6 address).
+static bool tts_addr_is_local(const std::string & addr_in) {
+    std::string addr = addr_in;
+    for (char & c : addr) {
+        if (c >= 'A' && c <= 'Z') {
+            c = (char) (c - 'A' + 'a');
+        }
+    }
+    size_t scope = addr.find('%');
+    if (scope != std::string::npos) {
+        addr.resize(scope);
+    }
+    const std::string mapped = "::ffff:";
+    if (addr.compare(0, mapped.size(), mapped) == 0 && addr.find('.') != std::string::npos) {
+        addr = addr.substr(mapped.size());
+    }
+    if (addr.find(':') != std::string::npos) {
+        if (addr == "::1") {
+            return true;
+        }
+        if (addr.size() >= 4 && addr[0] == 'f') {
+            // fc00::/7 unique local, fe80::/10 link-local
+            if (addr[1] == 'c' || addr[1] == 'd') {
+                return true;
+            }
+            if (addr[1] == 'e' && (addr[2] == '8' || addr[2] == '9' || addr[2] == 'a' || addr[2] == 'b')) {
+                return true;
+            }
+        }
+        return false;
+    }
+    int a = -1, b = -1, c = -1, d = -1;
+    char tail = 0;
+    if (std::sscanf(addr.c_str(), "%d.%d.%d.%d%c", &a, &b, &c, &d, &tail) != 4) {
+        return false;
+    }
+    if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) {
+        return false;
+    }
+    return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254);
+}
+
+// Compares without stopping at the first difference, so the time taken says
+// nothing about how much of a guessed key was right.
+static bool tts_const_time_eq(const std::string & x, const std::string & y) {
+    unsigned char diff = (unsigned char) (x.size() != y.size());
+    size_t        n    = x.size() < y.size() ? x.size() : y.size();
+    for (size_t i = 0; i < n; i++) {
+        diff |= (unsigned char) (x[i] ^ y[i]);
+    }
+    return diff == 0;
+}
 
 // Concurrency lives behind the ABI: qt_synthesize is thread safe and
 // batches concurrent requests when the context was initialised with
@@ -611,10 +674,37 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
 #endif
     });
 
-    // permissive CORS so a browser client can call the API directly.
-    svr.set_default_headers({
-        { "Access-Control-Allow-Origin", "*" }
+    // Access control runs before any route. lan_only turns away clients from
+    // outside the local network ; api_key demands the pairing code on every
+    // route but the liveness probe.
+    svr.set_pre_routing_handler([&cfg](const httplib::Request & req, httplib::Response & res) {
+        if (cfg.lan_only && !tts_addr_is_local(req.remote_addr)) {
+            qt_log(QT_LOG_WARN, "[Server] refused %s: not a local network address", req.remote_addr.c_str());
+            tts_json_error(res, 403, "forbidden", "this server only answers the local network");
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        if (!cfg.api_key.empty() && req.method != "OPTIONS" && req.path != "/health") {
+            const std::string prefix = "Bearer ";
+            std::string       auth   = req.get_header_value("Authorization");
+            bool ok = auth.size() > prefix.size() && auth.compare(0, prefix.size(), prefix) == 0 &&
+                      tts_const_time_eq(auth.substr(prefix.size()), cfg.api_key);
+            if (!ok) {
+                res.set_header("WWW-Authenticate", "Bearer");
+                tts_json_error(res, 401, "unauthorized", "missing or wrong pairing code");
+                return httplib::Server::HandlerResponse::Handled;
+            }
+        }
+        return httplib::Server::HandlerResponse::Unhandled;
     });
+
+    // permissive CORS so a browser client can call the API directly. With a
+    // pairing code in force the server is not meant for web pages, so no
+    // cross-origin access is offered.
+    if (cfg.api_key.empty()) {
+        svr.set_default_headers({
+            { "Access-Control-Allow-Origin", "*" }
+        });
+    }
     svr.Options("/.*", [](const httplib::Request &, httplib::Response & res) {
         res.set_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
         res.set_header("Access-Control-Allow-Headers", "Content-Type");
@@ -637,6 +727,11 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
 
     qt_log(QT_LOG_INFO, "[Server] model %s", be.model_id.c_str());
     qt_log(QT_LOG_INFO, "[Server] listening on %s:%d", cfg.host.c_str(), cfg.port);
+    qt_log(QT_LOG_INFO, "[Server] pairing code %s, local network only %s", cfg.api_key.empty() ? "off" : "required",
+           cfg.lan_only ? "on" : "off");
+    if (cfg.api_key.empty() && !tts_addr_is_local(cfg.host)) {
+        qt_log(QT_LOG_WARN, "[Server] listening beyond this machine without --api-key: anyone who can reach it can use it");
+    }
     if (!svr.listen(cfg.host.c_str(), cfg.port)) {
         qt_log(QT_LOG_ERROR, "[Server] FATAL: cannot bind %s:%d", cfg.host.c_str(), cfg.port);
         return 1;

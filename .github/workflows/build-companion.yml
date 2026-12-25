@@ -1,0 +1,270 @@
+name: Build PC companion
+
+# English fork: builds the PC companion (the engine's tts-server plus launchers) for Linux and
+# Windows, with processor and Vulkan graphics-card support in one package, and checks it by
+# running real speech generation on the processor. Runners have no graphics card, so the Vulkan
+# path is compiled here but never executed.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ english ]
+    paths:
+      - 'companion/**'
+      - 'third_party/qwentts.cpp/src/**'
+      - 'third_party/qwentts.cpp/tools/**'
+      - 'third_party/qwentts.cpp/CMakeLists.txt'
+      - 'core-book-engine/src/main/kotlin/com/voiceread/companion/**'
+      - 'core-book-engine/src/test/kotlin/com/voiceread/companion/**'
+      - '.github/workflows/build-companion.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64:
+    name: Linux x64
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools and the Vulkan SDK
+        run: |
+          wget -qO- https://packages.lunarg.com/lunarg-signing-key-pub.asc | gpg --dearmor | sudo tee /usr/share/keyrings/lunarg.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/lunarg.gpg] https://packages.lunarg.com/vulkan/1.3.296 jammy main" | sudo tee /etc/apt/sources.list.d/lunarg-vulkan.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends vulkan-sdk ninja-build jq
+
+      - name: Build (all processor variants + Vulkan, chosen at run time)
+        run: |
+          cmake -S third_party/qwentts.cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON
+          cmake --build build -j "$(nproc)"
+
+      - name: Assemble the package
+        run: |
+          mkdir -p pkg/VoiceRead-Companion
+          cp -a build/tts-server build/*.so* pkg/VoiceRead-Companion/
+          cp companion/voiceread-companion.sh companion/README.md pkg/VoiceRead-Companion/
+          cp third_party/qwentts.cpp/LICENSE pkg/VoiceRead-Companion/LICENSE-qwentts.txt
+          chmod +x pkg/VoiceRead-Companion/voiceread-companion.sh pkg/VoiceRead-Companion/tts-server
+          ls -la pkg/VoiceRead-Companion
+          tar -C pkg -czf VoiceRead-Companion-Linux-x64.tar.gz VoiceRead-Companion
+
+      - name: Start the packaged companion on the processor
+        run: |
+          cp -a pkg/VoiceRead-Companion run
+          cd run
+          # the 1.7B model, because the example voice in the engine's repository was made with it
+          VOICEREAD_MODEL=1.7b VOICEREAD_QUANT=Q4_K_M VOICEREAD_DEVICE=CPU nohup ./voiceread-companion.sh > ../companion.log 2>&1 &
+          for i in $(seq 1 240); do
+            if curl -sf http://127.0.0.1:8765/health > /dev/null; then break; fi
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8765/health || { echo "companion did not start"; cat ../companion.log; exit 1; }
+
+      - name: Check the pairing code, the local-network rule and real speech
+        run: |
+          set -euo pipefail
+          cd run
+          CODE="$(cat pairing-code.txt)"
+          A=http://127.0.0.1:8765
+          AUTH="Authorization: Bearer $CODE"
+          expect() {
+            want="$1"; shift
+            got="$(curl -s -o /dev/null -w '%{http_code}' "$@" || true)"
+            if [ "$got" != "$want" ]; then echo "FAIL: wanted $want, got $got for: $*"; exit 1; fi
+            echo "ok   $want  ${*: -1}"
+          }
+          expect 200 "$A/health"
+          expect 401 "$A/v1/models"
+          expect 401 -H "Authorization: Bearer WRONGCODE1" "$A/v1/models"
+          expect 200 -H "$AUTH" "$A/v1/models"
+
+          # local-network rule: a request that arrives from a public address is refused outright,
+          # with or without the right pairing code
+          sudo ip addr add 203.0.113.5/32 dev lo
+          expect 403 --interface 203.0.113.5 -H "$AUTH" http://203.0.113.5:8765/v1/models
+          expect 403 --interface 203.0.113.5 http://203.0.113.5:8765/health
+          sudo ip addr del 203.0.113.5/32 dev lo
+
+          # register the engine's example voice, then generate speech both ways
+          EX=../third_party/qwentts.cpp/examples
+          base64 -w0 "$EX/freeman.spk" > spk.b64
+          base64 -w0 "$EX/freeman.rvq" > rvq.b64
+          jq -n --arg name freeman --rawfile ref_text "$EX/freeman.txt" --rawfile spk spk.b64 --rawfile rvq rvq.b64 \
+            '{name: $name, ref_text: ($ref_text | sub("\n+$"; "")), spk_b64: $spk, rvq_b64: $rvq}' > voice.json
+          curl -sf -H "$AUTH" -H "Content-Type: application/json" --data-binary @voice.json "$A/v1/audio/voices"
+          echo
+
+          start=$(date +%s.%N)
+          curl -sf -H "$AUTH" -H "Content-Type: application/json" \
+            -d '{"input":"The ferry was late again, and nobody on the island was surprised.","voice":"freeman","language":"English","response_format":"wav","seed":42}' \
+            -o ref.wav "$A/v1/audio/speech"
+          end=$(date +%s.%N)
+          [ "$(head -c 4 ref.wav)" = "RIFF" ] || { echo "FAIL: not a WAV file"; exit 1; }
+          bytes=$(stat -c %s ref.wav)
+          [ "$bytes" -gt 48000 ] || { echo "FAIL: WAV is only $bytes bytes"; exit 1; }
+          awk -v b="$bytes" -v s="$start" -v e="$end" 'BEGIN { a = (b - 44) / 48000; printf "ok   wav: %.1f s of audio in %.1f s on the runner processor (RTF %.2f)\n", a, e - s, (e - s) / a }'
+
+          curl -sf -H "$AUTH" -H "Content-Type: application/json" \
+            -d '{"input":"Streaming works too.","voice":"freeman","language":"English","response_format":"pcm"}' \
+            -o out.pcm "$A/v1/audio/speech"
+          pcm=$(stat -c %s out.pcm)
+          [ "$pcm" -gt 24000 ] || { echo "FAIL: stream is only $pcm bytes"; exit 1; }
+          echo "ok   pcm stream: $pcm bytes"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run the phone's client code against the running companion
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          export VOICEREAD_COMPANION_ADDRESS=127.0.0.1:8765
+          export VOICEREAD_COMPANION_CODE="$(cat run/pairing-code.txt)"
+          export VOICEREAD_COMPANION_WAV="$PWD/run/ref.wav"
+          ./gradlew -p windows :core-book-engine:test :core-cast-analyzer:test --no-daemon --info \
+            | grep -E "live synthesis|tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
+          # the filter above hides the exit code, so ask Gradle's own report
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          total = failed = skipped = 0
+          live = None
+          for f in glob.glob('core-*/build/test-results/test/*.xml'):
+              r = ET.parse(f).getroot()
+              total += int(r.get('tests')); failed += int(r.get('failures')) + int(r.get('errors')); skipped += int(r.get('skipped'))
+              if 'CompanionClientLiveTest' in f:
+                  live = (int(r.get('tests')), int(r.get('failures')) + int(r.get('errors')), int(r.get('skipped')))
+          print(f"unit tests: {total} run, {failed} failed, {skipped} skipped; live client test: {live}")
+          if total == 0 or failed or live is None or live[1] or live[2]:
+              sys.exit(1)
+          PY
+
+      - name: Show the companion's log
+        if: always()
+        run: |
+          pkill tts-server || true
+          tail -n 60 companion.log || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceRead-Companion-Linux-x64
+          path: VoiceRead-Companion-Linux-x64.tar.gz
+          if-no-files-found: error
+
+  windows-x64:
+    name: Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Vulkan SDK
+        shell: pwsh
+        run: |
+          $ver = '1.3.296.0'
+          & curl.exe -L --fail --retry 3 -o vulkan-sdk.exe "https://sdk.lunarg.com/sdk/download/$ver/windows/VulkanSDK-$ver-Installer.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Vulkan SDK download failed' }
+          $p = Start-Process -FilePath .\vulkan-sdk.exe -ArgumentList @('--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install') -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer exited with $($p.ExitCode)" }
+          'VULKAN_SDK=C:\VulkanSDK' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          'C:\VulkanSDK\Bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build (all processor variants + Vulkan, chosen at run time)
+        shell: pwsh
+        run: |
+          cmake -S third_party/qwentts.cpp -B build -A x64 -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build build --config Release -j 4
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Assemble the package
+        shell: pwsh
+        run: |
+          $out = 'pkg\VoiceRead-Companion'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $server = Get-ChildItem build -Recurse -Filter tts-server.exe | Select-Object -First 1
+          if (-not $server) { throw 'tts-server.exe was not built' }
+          Copy-Item (Join-Path $server.DirectoryName 'tts-server.exe') $out
+          Copy-Item (Join-Path $server.DirectoryName '*.dll') $out
+          Copy-Item companion\voiceread-companion.cmd, companion\voiceread-companion.ps1, companion\README.md $out
+          Copy-Item third_party\qwentts.cpp\LICENSE (Join-Path $out 'LICENSE-qwentts.txt')
+          # the Visual C++ and OpenMP runtime files, so the PC needs no separate install
+          $redist = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC' -Directory |
+            Where-Object { $_.Name -match '^\d' } | Sort-Object Name | Select-Object -Last 1
+          Copy-Item (Join-Path $redist.FullName 'x64\Microsoft.VC143.CRT\*.dll') $out
+          Copy-Item (Join-Path $redist.FullName 'x64\Microsoft.VC143.OpenMP\*.dll') $out
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Start the packaged companion on the processor and check it
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse pkg\VoiceRead-Companion run
+          $env:VOICEREAD_MODEL = '1.7b'
+          $env:VOICEREAD_QUANT = 'Q4_K_M'
+          $env:VOICEREAD_DEVICE = 'CPU'
+          # started the way a double-click starts it: Windows PowerShell running the launcher
+          $launcher = (Resolve-Path run\voiceread-companion.ps1).Path
+          $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"") `
+            -RedirectStandardOutput companion.log -RedirectStandardError companion.err.log -PassThru
+          $A = 'http://127.0.0.1:8765'
+          $up = $false
+          for ($i = 0; $i -lt 300; $i++) {
+            & curl.exe -sf "$A/health" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $up = $true; break }
+            if ($proc.HasExited) { break }
+            Start-Sleep -Seconds 2
+          }
+          try {
+            if (-not $up) { throw 'the companion did not start' }
+            $code = (Get-Content run\pairing-code.txt -Raw).Trim()
+            $auth = "Authorization: Bearer $code"
+            function Expect([string]$want, [string[]]$curlArgs) {
+              $got = & curl.exe -s -o NUL -w '%{http_code}' @curlArgs
+              if ($got -ne $want) { throw "wanted $want, got $got for: $curlArgs" }
+              Write-Host "ok   $want  $($curlArgs[-1])"
+            }
+            Expect '200' @("$A/health")
+            Expect '401' @("$A/v1/models")
+            Expect '401' @('-H', 'Authorization: Bearer WRONGCODE1', "$A/v1/models")
+            Expect '200' @('-H', $auth, "$A/v1/models")
+
+            $ex = 'third_party\qwentts.cpp\examples'
+            $voice = @{
+              name     = 'freeman'
+              ref_text = (Get-Content "$ex\freeman.txt" -Raw).Trim()
+              spk_b64  = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path "$ex\freeman.spk")))
+              rvq_b64  = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path "$ex\freeman.rvq")))
+            } | ConvertTo-Json -Compress
+            [IO.File]::WriteAllText("$PWD\voice.json", $voice)
+            & curl.exe -sf -H $auth -H 'Content-Type: application/json' --data-binary '@voice.json' "$A/v1/audio/voices"
+            if ($LASTEXITCODE -ne 0) { throw 'voice registration failed' }
+            Write-Host ''
+
+            $speech = @{ input = 'The ferry was late again, and nobody on the island was surprised.'; voice = 'freeman'; language = 'English'; response_format = 'wav'; seed = 42 } | ConvertTo-Json -Compress
+            [IO.File]::WriteAllText("$PWD\speech.json", $speech)
+            $t = Measure-Command { & curl.exe -sf -H $auth -H 'Content-Type: application/json' --data-binary '@speech.json' -o ref.wav "$A/v1/audio/speech" }
+            if ($LASTEXITCODE -ne 0) { throw 'speech request failed' }
+            $bytes = [IO.File]::ReadAllBytes("$PWD\ref.wav")
+            if ([Text.Encoding]::ASCII.GetString($bytes, 0, 4) -ne 'RIFF') { throw 'the answer is not a WAV file' }
+            if ($bytes.Length -le 48000) { throw "the WAV is only $($bytes.Length) bytes" }
+            $audio = ($bytes.Length - 44) / 48000
+            Write-Host ('ok   wav: {0:N1} s of audio in {1:N1} s on the runner processor (RTF {2:N2})' -f $audio, $t.TotalSeconds, ($t.TotalSeconds / $audio))
+          } finally {
+            Get-Process tts-server -ErrorAction SilentlyContinue | Stop-Process -Force
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Write-Host '--- companion output ---'
+            Get-Content companion.log -Tail 60 -ErrorAction SilentlyContinue
+            Get-Content companion.err.log -Tail 60 -ErrorAction SilentlyContinue
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceRead-Companion-Windows-x64
+          path: pkg/VoiceRead-Companion
+          if-no-files-found: error
