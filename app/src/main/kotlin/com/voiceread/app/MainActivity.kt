@@ -929,7 +929,11 @@ class MainActivity : ComponentActivity() {
                                         emitMessage("Saved “$name” and assigned it to “${bind.characterName}”")
                                     } else {
                                         val modeTag = if (useFullbandRaw) "24 kHz original" else "Denoised"
-                                        emitMessage("Voice “$name” ($modeTag) saved to your library")
+                                        if (draft.sourceType == "DESIGN") {
+                                            emitMessage("Voice “$name” saved to your library")
+                                        } else {
+                                            emitMessage("Voice “$name” ($modeTag) saved to your library")
+                                        }
                                     }
                                 }
                             },

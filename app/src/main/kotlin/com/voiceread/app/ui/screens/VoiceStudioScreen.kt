@@ -815,6 +815,8 @@ private fun DraftSaveCard(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 val playingClean = playingPreviewPath == draft.cleanWavPath
                 val playingRaw = playingPreviewPath == draft.rawWavPath
+                // English fork: a described voice is one clean clip, so there is nothing to compare
+                val singleClip = draft.rawWavPath == draft.cleanWavPath
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = if (playingClean) colors.accent else colors.accentSoft,
@@ -835,14 +837,15 @@ private fun DraftSaveCard(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "Preview denoised (${String.format("%.1fs", draft.durationSec)})",
+                            text = (if (singleClip) "Preview" else "Preview denoised") +
+                                " (${String.format("%.1fs", draft.durationSec)})",
                             color = if (playingClean) Color.White else colors.accent,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
-                Surface(
+                if (!singleClip) Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = if (playingRaw) colors.textPrimary else colors.surfaceElevated,
                     modifier = Modifier
@@ -870,6 +873,7 @@ private fun DraftSaveCard(
                 }
             }
 
+            if (draft.rawWavPath != draft.cleanWavPath) {
             Spacer(Modifier.height(10.dp))
             Text(
                 text = "Choose the track to clone from. With no background music, the 24 kHz original sounds closer.",
@@ -908,6 +912,7 @@ private fun DraftSaveCard(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     )
                 }
+            }
             }
 
             Spacer(Modifier.height(12.dp))
