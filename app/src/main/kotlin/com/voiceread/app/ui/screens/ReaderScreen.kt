@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -47,11 +48,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,10 +78,13 @@ import com.voiceread.app.data.BookCharacterEntity
 import com.voiceread.app.data.BookEntity
 import com.voiceread.app.service.ModelDownloadManager
 import com.voiceread.app.service.PlaybackUiState
+import com.voiceread.app.service.PronunciationStore
 import com.voiceread.app.service.TtsPlaybackController
 import com.voiceread.app.ui.components.FluidWaveformBars
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
 import com.voiceread.app.ui.theme.ReaderThemeMode
+import com.voiceread.book.PronunciationRule
+import com.voiceread.book.PronunciationRules
 import com.voiceread.cast.ScriptLine
 import com.voiceread.tts.DspPreset
 
@@ -127,6 +134,8 @@ fun ReaderScreen(
     var showTuneSheet by remember { mutableStateOf(false) }
     var selectedLineForAction by remember { mutableStateOf<ScriptLine?>(null) }
     var pickingSpeakerForLine by remember { mutableStateOf<ScriptLine?>(null) }
+    // English fork: pronunciation fixes sheet. null = closed, otherwise the line it was opened from ("" for none)
+    var pronunciationFromLine by remember { mutableStateOf<String?>(null) }
     var fontSizeSp by remember { mutableFloatStateOf(18f) }
 
     val listState = rememberLazyListState()
@@ -306,7 +315,9 @@ fun ReaderScreen(
                                     exit = fadeOut()
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+                                        modifier = Modifier
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Surface(
@@ -335,6 +346,21 @@ fun ReaderScreen(
                                         ) {
                                             Text(
                                                 text = "🎭 Change speaker (${line.characterName})",
+                                                color = colors.textPrimary,
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = colors.surfaceElevated,
+                                            modifier = Modifier.clickable {
+                                                selectedLineForAction = null
+                                                pronunciationFromLine = line.text
+                                            }
+                                        ) {
+                                            Text(
+                                                text = "Fix pronunciation",
                                                 color = colors.textPrimary,
                                                 fontSize = 12.sp,
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -725,8 +751,27 @@ fun ReaderScreen(
                         }
                     }
                 }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceElevated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showTuneSheet = false
+                            pronunciationFromLine = ""
+                        }
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text("Pronunciation fixes", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Tell the voice how to say a name or word", color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                }
             }
         }
+    }
+
+    pronunciationFromLine?.let { fromLine ->
+        PronunciationSheet(bookId = book.id, fromLine = fromLine, onDismiss = { pronunciationFromLine = null })
     }
 
     // 随手纠错某句说话人抽屉
@@ -775,6 +820,133 @@ fun ReaderScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * English fork: pronunciation fixes. "Wherever the book writes this, say that instead", for this
+ * book or for all books. Opened from a line, it offers that line's names and longer words to tap.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PronunciationSheet(bookId: String, fromLine: String, onDismiss: () -> Unit) {
+    val colors = LocalVoiceReadColors.current
+    val context = LocalContext.current
+    val store = remember { PronunciationStore.of(context) }
+    val revision by store.revision.collectAsState()
+    val bookRules = remember(revision, bookId) { store.bookRules(bookId) }
+    val allRules = remember(revision) { store.allBooksRules() }
+    val suggestions = remember(fromLine) { PronunciationRules.candidateWords(fromLine) }
+    var word by remember { mutableStateOf("") }
+    var sayAs by remember { mutableStateOf("") }
+    var everyBook by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Pronunciation fixes", color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "Tell the voice how to say a name or word. The page keeps the book's spelling. " +
+                    "Lines with that word are made again the next time they play.",
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            if (suggestions.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    suggestions.forEach { candidate ->
+                        val chosen = word == candidate
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (chosen) colors.accent else colors.surfaceElevated,
+                            modifier = Modifier.clickable { word = candidate }
+                        ) {
+                            Text(
+                                text = candidate,
+                                color = if (chosen) Color.White else colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = word,
+                onValueChange = { word = it.take(PronunciationRules.MAX_LENGTH) },
+                singleLine = true,
+                label = { Text("Word or name, as the book writes it") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = sayAs,
+                onValueChange = { sayAs = it.take(PronunciationRules.MAX_LENGTH) },
+                singleLine = true,
+                label = { Text("Say it like") },
+                placeholder = { Text("her-MY-oh-nee") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(false to "This book", true to "All books").forEach { (all, label) ->
+                    val sel = everyBook == all
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (sel) colors.accent else colors.surfaceElevated,
+                        modifier = Modifier.clickable { everyBook = all }
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (sel) Color.White else colors.textPrimary,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+                TextButton(
+                    enabled = word.isNotBlank() && sayAs.isNotBlank(),
+                    onClick = {
+                        store.add(if (everyBook) null else bookId, word, sayAs)
+                        word = ""
+                        sayAs = ""
+                    }
+                ) { Text("Add fix") }
+            }
+            Text(
+                "A word typed in ALL CAPITALS only matches in capitals (US, but not us).",
+                color = colors.textSecondary,
+                fontSize = 11.5.sp
+            )
+            PronunciationList("This book", bookRules) { store.remove(bookId, it.word) }
+            PronunciationList("All books", allRules) { store.remove(null, it.word) }
+        }
+    }
+}
+
+@Composable
+private fun PronunciationList(title: String, rules: List<PronunciationRule>, onRemove: (PronunciationRule) -> Unit) {
+    if (rules.isEmpty()) return
+    val colors = LocalVoiceReadColors.current
+    Text("$title (${rules.size})", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    rules.forEach { rule ->
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = rule.word + "  →  " + rule.sayAs,
+                color = colors.textPrimary,
+                fontSize = 13.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { onRemove(rule) }) { Text("Remove") }
         }
     }
 }

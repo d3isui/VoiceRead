@@ -199,6 +199,9 @@ class TtsPlaybackController(
 
     private val perfSettings = PerfSettings.of(context)
 
+    /** English fork: pronunciation fixes. The engine and the audio cache both see the fixed text. */
+    private val pronunciation = PronunciationStore.of(context)
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val d = ITtsDaemon.Stub.asInterface(service)
@@ -445,7 +448,9 @@ class TtsPlaybackController(
             tierTag = tierTag,
             voiceId = voiceId,
             lineOrder = line.lineOrder,
-            text = line.text,
+            // English fork: the words as they will be spoken, so a changed pronunciation fix re-makes
+            // only the lines it touches
+            text = pronunciation.rulesFor(bookId).apply(line.text),
             lang = lang,
             modelVersion = modelVersion,
             speedBucket = speedBucket,
@@ -827,7 +832,7 @@ class TtsPlaybackController(
                         )
                     )
 
-                    val maxTokens = SentenceSplitter.estimateMaxTokens(line.text)
+                    val maxTokens = SentenceSplitter.estimateMaxTokens(cacheKey.text)
                     // Performance setting: without the transcript the engine clones from the
                     // voiceprint alone, which gives it a much shorter prompt for every line.
                     val useTranscript = perfSettings.state.value.useTranscript
@@ -844,7 +849,7 @@ class TtsPlaybackController(
                     val lineDone = CompletableDeferred<Pair<Int, String>>()
                     try {
                         d.synthesizeStream(
-                            line.text,
+                            cacheKey.text,
                             cacheKey.lang,
                             spkPath,
                             codesArg,
@@ -1112,7 +1117,7 @@ class TtsPlaybackController(
                 tierTag = tierTag,
                 showHint = false
             )
-            val maxTokens = SentenceSplitter.estimateMaxTokens(line.text)
+            val maxTokens = SentenceSplitter.estimateMaxTokens(key.text)
             val useTranscript = perfSettings.state.value.useTranscript
             val refTextArg = if (useTranscript) assigned.refText else ""
             val codesArg = if (useTranscript) codesPath else ""
@@ -1125,7 +1130,7 @@ class TtsPlaybackController(
 
             try {
                 d.synthesizeStream(
-                    line.text,
+                    key.text,
                     key.lang,
                     spkPath,
                     codesArg,

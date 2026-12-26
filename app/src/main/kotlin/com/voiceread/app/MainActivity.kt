@@ -819,7 +819,10 @@ class MainActivity : ComponentActivity() {
                                     if (playbackState.isPrecaching && playbackState.precacheBookId == book.id) {
                                         appInstance.playbackController.cancelPrecache()
                                     }
-                                    kotlinx.coroutines.withContext(Dispatchers.IO) { appInstance.audioCache.deleteBookAudio(book.id) }
+                                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                                        appInstance.audioCache.deleteBookAudio(book.id)
+                                        com.voiceread.app.service.PronunciationStore.of(this@MainActivity).deleteBook(book.id)
+                                    }
                                     emitMessage("Removed “${book.title}” from your library")
                                 }
                             },
@@ -1199,6 +1202,8 @@ class MainActivity : ComponentActivity() {
         val book by bookFlow.collectAsState(initial = null)
         val characters by charsFlow.collectAsState(initial = emptyList())
         val audioCacheRevision by appInstance.audioCache.revision.collectAsState()
+        // English fork: a changed pronunciation fix changes which lines count as cached
+        val pronunciationRevision by remember { com.voiceread.app.service.PronunciationStore.of(this@MainActivity) }.revision.collectAsState()
 
         var chapters by remember(bookId) { mutableStateOf<List<BookChapterEntity>>(emptyList()) }
         var currentChapterIdx by remember(bookId) { mutableIntStateOf(-1) }
@@ -1246,7 +1251,8 @@ class MainActivity : ComponentActivity() {
             activeTtsEngineId,
             playbackState.languageOverride,
             playbackState.playbackSpeed,
-            audioCacheRevision
+            audioCacheRevision,
+            pronunciationRevision
         ) {
             val b = book ?: return@LaunchedEffect
             if (scriptLines.isEmpty()) {
