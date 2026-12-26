@@ -53,11 +53,14 @@ object PcDirector {
         val text: String get() = lines.joinToString(" ") { it.text }
     }
 
-    /** One question for the model. */
+    /**
+     * One question for the model. [grammar] (llama.cpp's GBNF) fixes the shape of the answer: one
+     * compact entry per quotation, already numbered, so the model only fills in names and genders.
+     */
     class Request(
         val system: String,
         val user: String,
-        val schema: String,
+        val grammar: String,
         val maxTokens: Int,
         val utterances: List<Utterance>
     )
@@ -141,10 +144,24 @@ object PcDirector {
         }
     }
 
-    private fun schema(count: Int): String =
-        """{"type":"object","properties":{"speakers":{"type":"array","minItems":$count,"maxItems":$count,"items":{"type":"object",""" +
-            """"properties":{"n":{"type":"integer"},"name":{"type":"string","maxLength":$MAX_NAME_CHARS},"gender":{"enum":["m","f","u"]}},""" +
-            """"required":["n","name","gender"],"additionalProperties":false}}},"required":["speakers"],"additionalProperties":false}"""
+    /**
+     * The answer's grammar: {"speakers":[{"n":1,"name":"...","gender":"f"},{"n":2,...}]} with exactly
+     * [count] entries, numbered in order, and no spaces or line breaks. Spelling the numbers out keeps
+     * the model on the right line, and the compact form is about half the writing of indented JSON.
+     */
+    internal fun grammar(count: Int): String {
+        val q = "\\\"" // a quotation mark inside a grammar string: \"
+        return buildString {
+            append("root ::= \"{").append(q).append("speakers").append(q).append(":[\"")
+            for (i in 1..count) {
+                append(" \"").append(if (i > 1) "," else "").append("{").append(q).append("n").append(q).append(":").append(i).append(",\" entry")
+            }
+            append(" \"]}\"\n")
+            append("entry ::= \"").append(q).append("name").append(q).append(":").append(q).append("\" name \"").append(q).append(",")
+            append(q).append("gender").append(q).append(":").append(q).append("\" [mfu] \"").append(q).append("}\"\n")
+            append("name ::= [^\"\\\\\\x00-\\x1F]{1,").append(MAX_NAME_CHARS).append("}\n")
+        }
+    }
 
     private fun buildRequest(cast: List<CharacterProfile>, earlier: String, passage: String, utterances: List<Utterance>): Request {
         val n = utterances.size
@@ -163,30 +180,50 @@ object PcDirector {
             append("Use \"$UNKNOWN\" only when the passage gives no way to tell.\n")
             append("- \"gender\": \"m\" or \"f\" for that speaker, or \"u\" if unknown.\n")
             append("Lines with no \"said\" are worked out from who is being spoken to, who spoke just before, and what is said. ")
-            append("When two people talk, they usually take turns.")
+            append("When two people talk, they usually take turns.\n")
+            append("Answer as {\"speakers\":[{\"n\":1,\"name\":\"...\",\"gender\":\"f\"},...]} on one line.")
         }
-        return Request(SYSTEM_PROMPT, user, schema(n), 48 + 26 * n, utterances)
+        // room for long names and for a model that spaces its JSON out; the grammar ends the answer well before this
+        return Request(SYSTEM_PROMPT, user, grammar(n), 96 + 64 * n, utterances)
     }
 
-    /** Reads the model's answer: number -> (name, gender). Anything malformed is left out. */
+    private val ENTRY = Regex(""""n"\s*:\s*(\d{1,3})\s*,\s*"name"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"gender"\s*:\s*"([A-Za-z]?)"""")
+
+    /**
+     * Reads the model's answer: number -> (name, gender). An answer that is not whole JSON (cut off
+     * part way, or wrapped in other text) still gives up every complete entry in it; anything else
+     * malformed is left out.
+     */
     fun parseAnswer(answer: String, count: Int): Map<Int, Pair<String, VoiceGender>> {
-        val root = try {
-            MiniJson.parse(answer.trim()) as? Map<*, *>
-        } catch (e: MiniJson.JsonException) {
-            null
-        } ?: return emptyMap()
         val out = LinkedHashMap<Int, Pair<String, VoiceGender>>()
-        for (item in (root["speakers"] as? List<*>).orEmpty()) {
-            val map = item as? Map<*, *> ?: continue
-            val n = (map["n"] as? Double)?.toInt() ?: continue
-            if (n !in 1..count || n in out) continue
-            val name = cleanName(map["name"] as? String ?: continue)
-            val gender = when ((map["gender"] as? String)?.lowercase()) {
+        fun take(n: Int, rawName: String, rawGender: String?) {
+            if (n !in 1..count || n in out) return
+            val gender = when (rawGender?.lowercase()) {
                 "m" -> VoiceGender.MALE
                 "f" -> VoiceGender.FEMALE
                 else -> VoiceGender.NEUTRAL
             }
-            out[n] = name to gender
+            out[n] = cleanName(rawName) to gender
+        }
+        val root = try {
+            MiniJson.parse(answer.trim()) as? Map<*, *>
+        } catch (e: MiniJson.JsonException) {
+            null
+        }
+        if (root != null) {
+            for (item in (root["speakers"] as? List<*>).orEmpty()) {
+                val map = item as? Map<*, *> ?: continue
+                take((map["n"] as? Double)?.toInt() ?: continue, map["name"] as? String ?: continue, map["gender"] as? String)
+            }
+            return out
+        }
+        for (m in ENTRY.findAll(answer)) {
+            val name = try {
+                MiniJson.parse("\"" + m.groupValues[2] + "\"") as? String
+            } catch (e: MiniJson.JsonException) {
+                null
+            } ?: continue
+            take(m.groupValues[1].toIntOrNull() ?: continue, name, m.groupValues[3])
         }
         return out
     }

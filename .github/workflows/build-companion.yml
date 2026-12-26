@@ -50,7 +50,17 @@ jobs:
             -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON
           cmake --build build -j "$(nproc)"
 
+      # The director's server takes eight minutes to build and changes only when the commit above does,
+      # so a copy built by an earlier run of this workflow, from the same commit and options, is reused.
+      - name: Look for the director's server built earlier from the same commit
+        id: llama
+        uses: actions/cache/restore@v4
+        with:
+          path: llama-out
+          key: director-server-linux-x64-${{ env.LLAMA_COMMIT }}-vulkan-1
+
       - name: Build the director's language-model server (llama.cpp at a fixed commit)
+        if: steps.llama.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           git clone --quiet --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp llama-src
@@ -61,15 +71,25 @@ jobs:
             -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON \
             -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF
           cmake --build llama-build -j "$(nproc)" --target llama-server
-          ls -la llama-build/bin
+          mkdir -p llama-out
+          cp -a llama-build/bin/llama-server llama-build/bin/*.so* llama-out/
+          cp llama-src/LICENSE llama-out/LICENSE-llama.cpp.txt
+
+      - name: Keep the director's server for later runs
+        if: steps.llama.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: llama-out
+          key: director-server-linux-x64-${{ env.LLAMA_COMMIT }}-vulkan-1
 
       - name: Assemble the package
         run: |
           mkdir -p pkg/VoiceRead-Companion/director
           cp -a build/tts-server build/*.so* pkg/VoiceRead-Companion/
           # the director keeps its own libraries in its own folder: they share names with the speech server's
-          cp -a llama-build/bin/llama-server llama-build/bin/*.so* pkg/VoiceRead-Companion/director/
-          cp llama-src/LICENSE pkg/VoiceRead-Companion/director/LICENSE-llama.cpp.txt
+          cp -a llama-out/. pkg/VoiceRead-Companion/director/
+          ls -la pkg/VoiceRead-Companion/director
+          test -f pkg/VoiceRead-Companion/director/LICENSE-llama.cpp.txt
           test -f pkg/VoiceRead-Companion/director/libggml-vulkan.so || { echo "the director was built without graphics-card support"; exit 1; }
           chmod +x pkg/VoiceRead-Companion/director/llama-server
           cp companion/voiceread-companion.sh companion/README.md pkg/VoiceRead-Companion/
@@ -331,7 +351,15 @@ jobs:
           cmake --build build --config Release -j 4
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Look for the director's server built earlier from the same commit
+        id: llama
+        uses: actions/cache/restore@v4
+        with:
+          path: llama-out
+          key: director-server-windows-x64-${{ env.LLAMA_COMMIT }}-vulkan-1
+
       - name: Build the director's language-model server (llama.cpp at a fixed commit)
+        if: steps.llama.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           git clone --quiet --depth 1 --branch $env:LLAMA_TAG https://github.com/ggml-org/llama.cpp llama-src
@@ -344,6 +372,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           cmake --build llama-build --config Release -j 4 --target llama-server
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          $llama = Get-ChildItem llama-build -Recurse -Filter llama-server.exe | Select-Object -First 1
+          if (-not $llama) { throw 'llama-server.exe was not built' }
+          New-Item -ItemType Directory -Force llama-out | Out-Null
+          Copy-Item (Join-Path $llama.DirectoryName 'llama-server.exe') llama-out
+          Copy-Item (Join-Path $llama.DirectoryName '*.dll') llama-out
+          Copy-Item llama-src\LICENSE llama-out\LICENSE-llama.cpp.txt
+
+      - name: Keep the director's server for later runs
+        if: steps.llama.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: llama-out
+          key: director-server-windows-x64-${{ env.LLAMA_COMMIT }}-vulkan-1
 
       - name: Assemble the package
         shell: pwsh
@@ -353,11 +394,8 @@ jobs:
           # the director keeps its own libraries in its own folder: they share names with the speech server's
           $dir = Join-Path $out 'director'
           New-Item -ItemType Directory -Force $dir | Out-Null
-          $llama = Get-ChildItem llama-build -Recurse -Filter llama-server.exe | Select-Object -First 1
-          if (-not $llama) { throw 'llama-server.exe was not built' }
-          Copy-Item (Join-Path $llama.DirectoryName 'llama-server.exe') $dir
-          Copy-Item (Join-Path $llama.DirectoryName '*.dll') $dir
-          Copy-Item llama-src\LICENSE (Join-Path $dir 'LICENSE-llama.cpp.txt')
+          Copy-Item llama-out\* $dir
+          if (-not (Test-Path (Join-Path $dir 'llama-server.exe'))) { throw 'llama-server.exe is missing' }
           if (-not (Test-Path (Join-Path $dir 'ggml-vulkan.dll'))) { throw 'the director was built without graphics-card support' }
           $server = Get-ChildItem build -Recurse -Filter tts-server.exe | Select-Object -First 1
           if (-not $server) { throw 'tts-server.exe was not built' }

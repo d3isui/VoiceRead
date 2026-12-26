@@ -80,9 +80,9 @@ class PcDirectorTest {
         for (i in 1..n) assertTrue("number $i is in the passage", request.user.contains("[[$i]] “"))
         assertFalse(request.user.contains("[[${n + 1}]]"))
         assertTrue(request.user.contains("[[1]] “Doctor, you need to see this,” said Samuel, the night porter"))
-        assertTrue(request.schema.contains("\"minItems\":$n,\"maxItems\":$n"))
-        assertNotNull(MiniJson.parse(request.schema))
-        assertTrue(request.maxTokens > 20 * n)
+        assertTrue("the answer's grammar numbers every entry", request.grammar.contains("{\\\"n\\\":$n,\" entry \"]}\""))
+        assertFalse(request.grammar.contains("\\\"n\\\":${n + 1},"))
+        assertTrue(request.maxTokens > 40 * n)
     }
 
     @Test
@@ -137,7 +137,15 @@ class PcDirectorTest {
     fun `answers that are broken, partial or out of range are read as far as they make sense`() {
         assertTrue(PcDirector.parseAnswer("not json", 3).isEmpty())
         assertTrue(PcDirector.parseAnswer("""{"speakers":"nobody"}""", 3).isEmpty())
-        assertTrue(PcDirector.parseAnswer("""{"speakers":[{"n":1,"name":"Anna","gender":"f"}""", 3).isEmpty())
+        // cut off part way: the entries that are whole still count
+        assertEquals(
+            mapOf(1 to ("Anna" to VoiceGender.FEMALE), 2 to ("Mr. \"Red\" Hale" to VoiceGender.MALE)),
+            PcDirector.parseAnswer("""Here you go: {"speakers":[{"n":1,"name":"Anna","gender":"f"}, { "n" : 2 , "name" : "Mr. \"Red\" Hale" , "gender" : "m" },{"n":3,"name":"Tob""", 3)
+        )
+
+        // the grammar's own form, exactly as the model writes it
+        val compact = """{"speakers":[{"n":1,"name":"Priya","gender":"f"},{"n":2,"name":"the guard","gender":"m"},{"n":3,"name":"Unknown","gender":"u"}]}"""
+        assertEquals(listOf("Priya" to VoiceGender.FEMALE, "the guard" to VoiceGender.MALE, "" to VoiceGender.NEUTRAL), PcDirector.parseAnswer(compact, 3).values.toList())
         val read = PcDirector.parseAnswer(
             """ {"speakers":[{"n":1,"name":" “Anna Reyes” ","gender":"F"},{"n":1,"name":"Again","gender":"m"},{"n":2,"name":"unknown","gender":"u"},
                {"n":3,"name":"The Narrator","gender":"x"},{"n":9,"name":"Nobody","gender":"m"},{"name":"No number","gender":"m"},{"n":4,"gender":"m"}]} """, 4

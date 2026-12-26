@@ -88,11 +88,11 @@ class CompanionClient(address: String, private val pairingCode: String) {
     fun canDirect(): Boolean = DIRECTOR_MODEL in models()
 
     /**
-     * Asks the PC's director one question and returns its answer, which is JSON following
-     * [schemaJson]. The PC may need a minute to load the model first, and minutes to answer when it
-     * has no graphics card, so this waits a long time. [cancelDirecting] ends the wait.
+     * Asks the PC's director one question and returns its answer, whose shape is fixed by [grammar]
+     * (llama.cpp's GBNF). The PC may need a minute to load the model first, and minutes to answer
+     * when it has no graphics card, so this waits a long time. [cancelDirecting] ends the wait.
      */
-    fun direct(system: String, user: String, schemaJson: String, maxTokens: Int): String {
+    fun direct(system: String, user: String, grammar: String, maxTokens: Int): String {
         val body = buildString {
             append("{\"model\":\"").append(DIRECTOR_MODEL).append("\",\"messages\":[")
             append("{\"role\":\"system\",\"content\":").append(MiniJson.quote(system)).append("},")
@@ -100,8 +100,7 @@ class CompanionClient(address: String, private val pairingCode: String) {
             // the same answer for the same passage, every time; no thinking aloud before the answer
             append("\"temperature\":0,\"seed\":1,\"stream\":false,\"max_tokens\":").append(maxTokens.coerceIn(16, 4096)).append(',')
             append("\"chat_template_kwargs\":{\"enable_thinking\":false},")
-            append("\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"answer\",\"strict\":true,\"schema\":")
-            append(schemaJson).append("}}}")
+            append("\"grammar\":").append(MiniJson.quote(grammar)).append('}')
         }
         directingCancelled = false
         val deadline = System.nanoTime() + DIRECTOR_LOADING_WAIT_MS * 1_000_000L

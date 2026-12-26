@@ -352,7 +352,7 @@ class VoiceReadRepository(
             val known = directorStore.load(bookId, ch.chapterIndex)
             if (!redo && known != null && known.scriptKey == PcDirector.scriptKey(script) && known.answered >= known.asked) continue
             val direction = PcDirector.directChapter(script, chars, shouldStop) { request ->
-                client.direct(request.system, request.user, request.schema, request.maxTokens)
+                client.direct(request.system, request.user, request.grammar, request.maxTokens)
             }
             if (shouldStop()) { stopped = true; break } // a chapter cut short is read again next time
             directorStore.save(bookId, ch.chapterIndex, direction)

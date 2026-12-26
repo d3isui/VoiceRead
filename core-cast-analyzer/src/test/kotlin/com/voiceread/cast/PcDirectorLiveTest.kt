@@ -52,7 +52,7 @@ class PcDirectorLiveTest {
             val (cast, script) = fastScript(scene)
             val t0 = System.nanoTime()
             val direction = PcDirector.directChapter(script, cast) { request ->
-                client.direct(request.system, request.user, request.schema, request.maxTokens)
+                client.direct(request.system, request.user, request.grammar, request.maxTokens)
             }
             val seconds = (System.nanoTime() - t0) / 1_000_000_000
             val fullCast = cast + PcDirector.castUpdate(listOf(direction.labels), cast).added
