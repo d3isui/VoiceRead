@@ -1,7 +1,7 @@
 # VoiceRead PC companion settings.
 #
-# To change a setting, remove the "#" in front of its line and edit the value, then start the
-# companion again. When you move to a newer companion folder, copy this file across with the
+# The companion's control page changes these for you. To change one by hand, remove the "#" in
+# front of its line and edit the value, then restart the companion. When you move to a newer companion folder, copy this file across with the
 # "models" folder and "pairing-code.txt".
 
 # Pairing code. 1 = devices must give the code this PC shows (the default).
@@ -36,3 +36,6 @@
 # Being found by phones that search the network: 0 stops answering. The name they see.
 #VOICEREAD_DISCOVERY=0
 #VOICEREAD_NAME=Den PC
+
+# Port of the control page, which is answered on this computer only.
+#VOICEREAD_PANEL_PORT=8764

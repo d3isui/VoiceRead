@@ -1,0 +1,92 @@
+/* VoiceRead Companion control page. The same paper-and-ink family as the web reader; the one loud
+   thing on it is what you have to carry to the phone: the address and the pairing code. */
+:root {
+  --paper: #e9edf0;
+  --sheet: #fbfcfc;
+  --ink: #18212b;
+  --quiet: #586573;
+  --rule: #cdd5db;
+  --marker: #ffe36e;
+  --press: #17594a;
+  --press-ink: #ffffff;
+  --warn: #9a2d20;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "Segoe UI Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --paper: #12171c; --sheet: #1a2128; --ink: #e6ebef; --quiet: #9aa7b3; --rule: #313c46; --marker: #6b5a12; --press: #3fa58c; --press-ink: #06110e; --warn: #f08a7c; }
+}
+* { box-sizing: border-box; }
+html { background: var(--paper); color: var(--ink); font: 16px/1.5 var(--sans); }
+body { margin: 0; }
+main { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+h1 { font-size: 1.15rem; font-weight: 650; margin: 0; letter-spacing: 0.01em; }
+h2 { font-size: 0.95rem; font-weight: 650; margin: 0 0 0.75rem; }
+p { margin: 0 0 0.6rem; }
+.plain-note { max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+
+.top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; }
+.state { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.95rem; color: var(--quiet); }
+.state .dot { width: 0.65rem; height: 0.65rem; border-radius: 50%; background: var(--quiet); }
+.state.running { color: var(--press); } .state.running .dot { background: var(--press); }
+.state.failed { color: var(--warn); } .state.failed .dot { background: var(--warn); }
+.state.busy .dot { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .state.busy .dot { animation: none; } }
+
+section { background: var(--sheet); border: 1px solid var(--rule); border-radius: 0.6rem; padding: 1.1rem 1.25rem; margin-bottom: 1rem; }
+.quiet { color: var(--quiet); font-size: 0.9rem; }
+.error { color: var(--warn); }
+
+/* the two things to carry to the phone */
+.carry { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1.25rem; align-items: baseline; margin: 0 0 0.9rem; }
+.carry dt { color: var(--quiet); font-size: 0.9rem; }
+.carry dd { margin: 0; font: 600 1.55rem/1.25 var(--mono); letter-spacing: 0.04em; overflow-wrap: anywhere; }
+.carry dd.code span { background: linear-gradient(transparent 55%, var(--marker) 55%); padding: 0 0.15em; }
+.carry dd.plain { font: 400 1rem/1.4 var(--sans); letter-spacing: 0; }
+
+button, select, input { font: inherit; color: inherit; }
+button { background: transparent; border: 1px solid var(--rule); border-radius: 0.45rem; padding: 0.45rem 0.9rem; cursor: pointer; min-height: 2.4rem; }
+button:hover { border-color: var(--quiet); }
+button.primary { background: var(--press); border-color: var(--press); color: var(--press-ink); font-weight: 600; }
+button:disabled { opacity: 0.5; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid var(--marker); outline-offset: 2px; }
+a { color: var(--press); }
+.row-buttons { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: center; }
+
+/* settings: a name and what it means on the left, its control on the right */
+.setting { display: grid; grid-template-columns: 1fr auto; gap: 0.25rem 1.25rem; align-items: center; padding: 0.7rem 0; border-top: 1px solid var(--rule); }
+.setting:first-of-type { border-top: 0; padding-top: 0; }
+.setting:last-of-type { padding-bottom: 0; }
+.setting .what { font-weight: 550; }
+.setting .hint { grid-column: 1; color: var(--quiet); font-size: 0.88rem; }
+.setting .control { grid-row: 1 / span 2; grid-column: 2; }
+.setting.locked .what::after { content: " (set outside settings.txt)"; font-weight: 400; color: var(--quiet); font-size: 0.85rem; }
+select, input[type="text"], input[type="number"] { background: var(--sheet); border: 1px solid var(--rule); border-radius: 0.45rem; padding: 0.4rem 0.6rem; min-height: 2.4rem; max-width: 15rem; }
+input[type="number"] { width: 6.5rem; }
+
+/* a switch */
+.switch { position: relative; width: 3.1rem; height: 1.75rem; min-height: 0; padding: 0; border-radius: 1rem; background: var(--rule); border-color: var(--rule); }
+.switch::after { content: ""; position: absolute; top: 0.18rem; left: 0.2rem; width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--sheet); transition: transform 0.12s ease; }
+.switch[aria-checked="true"] { background: var(--press); border-color: var(--press); }
+.switch[aria-checked="true"]::after { transform: translateX(1.35rem); }
+@media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
+
+.pending { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; background: var(--marker); color: #18212b; border-radius: 0.6rem; padding: 0.7rem 1rem; margin-bottom: 1rem; }
+@media (prefers-color-scheme: dark) { .pending { color: #fff7d1; } }
+.pending button { background: var(--sheet); color: var(--ink); }
+
+.download { margin-bottom: 0.7rem; }
+.download .name { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.9rem; }
+.download .name span:first-child { font-family: var(--mono); overflow-wrap: anywhere; }
+progress { width: 100%; height: 0.6rem; accent-color: var(--press); }
+
+pre.log { background: var(--paper); border: 1px solid var(--rule); border-radius: 0.45rem; padding: 0.75rem; margin: 0.75rem 0 0; max-height: 20rem; overflow: auto; font: 0.8rem/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.tabs button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
+code.cmd { display: block; background: var(--paper); border: 1px solid var(--rule); border-radius: 0.45rem; padding: 0.6rem 0.75rem; margin: 0.5rem 0; font: 0.85rem/1.4 var(--mono); overflow-wrap: anywhere; user-select: all; }
+
+@media (max-width: 34rem) {
+  .carry { grid-template-columns: 1fr; gap: 0; } .carry dd { margin-bottom: 0.6rem; font-size: 1.3rem; }
+  .setting { grid-template-columns: 1fr; } .setting .control { grid-row: auto; grid-column: 1; margin-top: 0.35rem; }
+}

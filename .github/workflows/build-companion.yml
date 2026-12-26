@@ -50,6 +50,12 @@ jobs:
             -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON
           cmake --build build -j "$(nproc)"
 
+      - name: Build the companion program (runs the servers, serves the control page, starts at boot)
+        run: |
+          cmake -S companion/app -B app-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build app-build
+          ldd app-build/voiceread-companion
+
       # The director's server takes eight minutes to build and changes only when the commit above does,
       # so a copy built by an earlier run of this workflow, from the same commit and options, is reused.
       - name: Look for the director's server built earlier from the same commit
@@ -94,7 +100,9 @@ jobs:
           test -f pkg/VoiceRead-Companion/director/LICENSE-llama.cpp.txt
           test -f pkg/VoiceRead-Companion/director/libggml-vulkan.so || { echo "the director was built without graphics-card support"; exit 1; }
           chmod +x pkg/VoiceRead-Companion/director/llama-server
-          cp companion/voiceread-companion.sh companion/README.md companion/settings.txt pkg/VoiceRead-Companion/
+          cp app-build/voiceread-companion companion/voiceread-companion.sh companion/README.md companion/settings.txt pkg/VoiceRead-Companion/
+          cp -a companion/panel pkg/VoiceRead-Companion/panel
+          chmod +x pkg/VoiceRead-Companion/voiceread-companion pkg/VoiceRead-Companion/voiceread-companion.sh
           cp -a companion/web pkg/VoiceRead-Companion/web
           cp third_party/qwentts.cpp/LICENSE pkg/VoiceRead-Companion/LICENSE-qwentts.txt
           chmod +x pkg/VoiceRead-Companion/voiceread-companion.sh pkg/VoiceRead-Companion/tts-server
@@ -106,7 +114,9 @@ jobs:
           cp -a pkg/VoiceRead-Companion run
           cd run
           # the 1.7B model, because the example voice in the engine's repository was made with it
-          VOICEREAD_MODEL=1.7b VOICEREAD_QUANT=Q4_K_M VOICEREAD_DEVICE=CPU VOICEREAD_DIRECTOR_DEVICE=CPU nohup ./voiceread-companion.sh > ../companion.log 2>&1 &
+          # these go in settings.txt, as a person would set them (and as the start at boot, further down, needs them)
+          printf '%s\n' '# set for this check' 'VOICEREAD_MODEL=1.7b' 'VOICEREAD_QUANT=Q4_K_M' 'VOICEREAD_DEVICE=CPU' 'VOICEREAD_DIRECTOR_DEVICE=CPU' >> settings.txt
+          nohup ./voiceread-companion.sh > ../companion.log 2>&1 &
           for i in $(seq 1 360); do
             if curl -sf http://127.0.0.1:8765/health > /dev/null; then break; fi
             sleep 2
@@ -305,6 +315,16 @@ jobs:
           # real Chrome, the packaged page, and real speech from the model on the runner's processor
           VR_URL=http://127.0.0.1:8765 VR_CODE="$(cat ../../run/pairing-code.txt)" VR_REAL=1 VR_SHOTS="$GITHUB_WORKSPACE/web-shots" node e2e.js
 
+      - name: Use the control page in a real browser, against the real servers
+        run: |
+          set -euo pipefail
+          cd companion/web-tests
+          # flips the pairing switch on the page and restarts from it (each restart loads the model again), stops,
+          # starts, reads the logs, and ends the companion with the page's Quit
+          VR_PANEL=http://127.0.0.1:8764 VR_FOLDER="$GITHUB_WORKSPACE/run" VR_REAL=1 VR_NO_ELEVATE=1 VR_SHOTS="$GITHUB_WORKSPACE/web-shots" node panel.e2e.js
+          if pgrep -x tts-server > /dev/null || pgrep -x llama-server > /dev/null; then echo "FAIL: servers left running after Quit"; exit 1; fi
+          echo "ok   nothing is left running after Quit"
+
       - name: Start it again with the pairing code switched off in settings.txt, and check what that opens and what it does not
         run: |
           set -euo pipefail
@@ -312,9 +332,10 @@ jobs:
           cp -a pkg/VoiceRead-Companion run2
           ln -s "$PWD/run/models" run2/models
           cd run2
-          printf '%s\n' '# set for this check' 'VOICEREAD_PAIRING=0' 'VOICEREAD_PORT=8775' 'VOICEREAD_MODEL=1.7b' 'VOICEREAD_QUANT=Q4_K_M' \
+          printf '%s\n' '# set for this check' 'VOICEREAD_PAIRING=0' 'VOICEREAD_PORT=8775' 'VOICEREAD_PANEL_PORT=8774' 'VOICEREAD_MODEL=1.7b' 'VOICEREAD_QUANT=Q4_K_M' \
             'VOICEREAD_DEVICE=CPU' 'VOICEREAD_DIRECTOR=0' 'VOICEREAD_DESIGN=0' 'VOICEREAD_DISCOVERY=0' >> settings.txt
-          nohup ./voiceread-companion.sh > ../companion-open.log 2>&1 &
+          nohup ./voiceread-companion > ../companion-open.log 2>&1 &
+          COMPANION_PID=$!
           B=http://127.0.0.1:8775
           for i in $(seq 1 120); do
             if curl -sf "$B/health" > /dev/null; then break; fi
@@ -353,13 +374,52 @@ jobs:
           echo "ok   speech made without a code: $(stat -c %s open.wav) bytes"
           # the web reader opens without asking for one
           (cd ../companion/web-tests && VR_URL="$B" VR_NO_CODE=1 VR_ONLY_CONNECT=1 node e2e.js)
-          pkill -f -- "--port 8775" || true
+          # the companion is ended the hard way: the speech server it started must not be left behind
+          kill -9 "$COMPANION_PID"
+          for i in $(seq 1 20); do curl -s -o /dev/null "$B/health" || break; sleep 0.5; done
+          if curl -s -o /dev/null "$B/health"; then echo "FAIL: the speech server outlived the companion"; exit 1; fi
+          echo "ok   when the companion is killed, the speech server goes with it"
+
+      - name: Register it to start when the PC boots, and start it that way
+        run: |
+          set -euo pipefail
+          # without root it explains itself and changes nothing
+          if ./run/voiceread-companion --install-startup; then echo "FAIL: installed without root"; exit 1; fi
+          sudo ./run/voiceread-companion --install-startup --user "$USER"
+          echo "--- the service it registered"; cat /etc/systemd/system/voiceread-companion.service
+          [ "$(systemctl is-enabled voiceread-companion.service)" = "enabled" ] || { echo "FAIL: not enabled for boot"; exit 1; }
+          # a boot cannot be staged here; the service is started the way the boot would start it
+          sudo systemctl start voiceread-companion.service
+          for i in $(seq 1 180); do
+            if curl -sf http://127.0.0.1:8765/health > /dev/null; then break; fi
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8765/health > /dev/null || { echo "FAIL: it did not come up as a service"; systemctl status voiceread-companion.service --no-pager || true; tail -n 40 run/companion.log; exit 1; }
+          PID="$(systemctl show voiceread-companion.service -p MainPID --value)"
+          WHO="$(ps -o user= -p "$PID" | tr -d ' ')"
+          [ "$WHO" = "$USER" ] || { echo "FAIL: the service runs as $WHO"; exit 1; }
+          curl -sf http://127.0.0.1:8764/api/state | jq -e '.mode == "service" and .phase == "running" and .startup.installed == true' > /dev/null \
+            || { echo "FAIL: the control page does not describe the service"; curl -s http://127.0.0.1:8764/api/state; exit 1; }
+          curl -sf -H "Authorization: Bearer $(cat run/pairing-code.txt)" http://127.0.0.1:8765/v1/models > /dev/null
+          echo "ok   started as a service: runs as $WHO (pid $PID), answers with the pairing code, and its control page says so"
+          sudo systemctl stop voiceread-companion.service
+          if pgrep -x tts-server > /dev/null; then echo "FAIL: the speech server outlived the service"; exit 1; fi
+          sudo ./run/voiceread-companion --remove-startup
+          [ ! -e /etc/systemd/system/voiceread-companion.service ] || { echo "FAIL: the service file is still there"; exit 1; }
+          if systemctl is-enabled voiceread-companion.service > /dev/null 2>&1; then echo "FAIL: still enabled"; exit 1; fi
+          echo "ok   removed again: nothing starts at boot"
 
       - name: Show the companion's log
         if: always()
         run: |
+          sudo systemctl stop voiceread-companion.service 2> /dev/null || true
+          pkill -x voiceread-companion || true
           pkill tts-server || true
           tail -n 60 companion.log || true
+          echo "--- the companion's own log (end) ---"
+          tail -n 40 run/companion.log || true
+          echo "--- speech server log (end) ---"
+          tail -n 60 run/server.log || true
           echo "--- director log (end) ---"
           tail -n 25 run/director.log || true
 
@@ -401,6 +461,14 @@ jobs:
           cmake -S third_party/qwentts.cpp -B build -A x64 -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON
           if ($LASTEXITCODE -ne 0) { exit 1 }
           cmake --build build --config Release -j 4
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Build the companion program (runs the servers, serves the control page, starts at boot)
+        shell: pwsh
+        run: |
+          cmake -S companion/app -B app-build -A x64
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build app-build --config Release
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Look for the director's server built earlier from the same commit
@@ -455,7 +523,8 @@ jobs:
           if (-not $server) { throw 'tts-server.exe was not built' }
           Copy-Item (Join-Path $server.DirectoryName 'tts-server.exe') $out
           Copy-Item (Join-Path $server.DirectoryName '*.dll') $out
-          Copy-Item companion\voiceread-companion.cmd, companion\voiceread-companion.ps1, companion\README.md, companion\settings.txt $out
+          Copy-Item app-build\Release\voiceread-companion.exe, companion\voiceread-companion.cmd, companion\README.md, companion\settings.txt $out
+          Copy-Item -Recurse companion\panel (Join-Path $out 'panel')
           Copy-Item -Recurse companion\web (Join-Path $out 'web')
           Copy-Item third_party\qwentts.cpp\LICENSE (Join-Path $out 'LICENSE-qwentts.txt')
           # the Visual C++ and OpenMP runtime files, so the PC needs no separate install
@@ -476,14 +545,9 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item -Recurse pkg\VoiceRead-Companion run
-          $env:VOICEREAD_MODEL = '1.7b'
-          $env:VOICEREAD_QUANT = 'Q4_K_M'
-          $env:VOICEREAD_DEVICE = 'CPU'
-          $env:VOICEREAD_DIRECTOR_DEVICE = 'CPU'
-          # started the way a double-click starts it: Windows PowerShell running the launcher
-          $launcher = (Resolve-Path run\voiceread-companion.ps1).Path
-          $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"") `
-            -RedirectStandardOutput companion.log -RedirectStandardError companion.err.log -PassThru
+          # these go in settings.txt, as a person would set them (and as the start at boot, further down, needs them)
+          Add-Content -Path run\settings.txt -Value @('# set for this check', 'VOICEREAD_MODEL=1.7b', 'VOICEREAD_QUANT=Q4_K_M', 'VOICEREAD_DEVICE=CPU', 'VOICEREAD_DIRECTOR_DEVICE=CPU')
+          $proc = Start-Process (Resolve-Path run\voiceread-companion.exe).Path -RedirectStandardOutput companion.log -RedirectStandardError companion.err.log -PassThru
           $A = 'http://127.0.0.1:8765'
           $up = $false
           for ($i = 0; $i -lt 420; $i++) {
@@ -612,14 +676,29 @@ jobs:
               $env:VR_REAL = '1'
               node e2e.js
               if ($LASTEXITCODE -ne 0) { throw 'the web reader browser check failed' }
+
+              # the control page in a real browser: flips the pairing switch and restarts from the page (each restart
+              # loads the model again), stops, starts, reads the logs, and ends the companion with the page's Quit
+              $env:VR_PANEL = 'http://127.0.0.1:8764'
+              $env:VR_FOLDER = (Resolve-Path ..\..\run).Path
+              node panel.e2e.js
+              if ($LASTEXITCODE -ne 0) { throw 'the control page check failed' }
+              Start-Sleep -Seconds 2
+              if (Get-Process tts-server, llama-server, voiceread-companion -ErrorAction SilentlyContinue) { throw 'something was left running after Quit' }
+              Write-Host 'ok   nothing is left running after Quit'
             } finally { Pop-Location }
           } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Seconds 2
             Get-Process tts-server -ErrorAction SilentlyContinue | Stop-Process -Force
             Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
-            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
             Write-Host '--- companion output ---'
             Get-Content companion.log -Tail 60 -ErrorAction SilentlyContinue
             Get-Content companion.err.log -Tail 60 -ErrorAction SilentlyContinue
+            Write-Host '--- the companion''s own log (end) ---'
+            Get-Content run\companion.log -Tail 40 -ErrorAction SilentlyContinue
+            Write-Host '--- speech server log (end) ---'
+            Get-Content run\server.log -Tail 60 -ErrorAction SilentlyContinue
           }
 
       - name: Start it again with the pairing code switched off in settings.txt
@@ -628,12 +707,9 @@ jobs:
           # a second copy of the package beside the first, sharing its downloaded models, set up the way a person would
           Copy-Item -Recurse pkg\VoiceRead-Companion run2
           New-Item -ItemType Junction -Path run2\models -Target (Resolve-Path run\models).Path | Out-Null
-          Add-Content -Path run2\settings.txt -Value @('# set for this check', 'VOICEREAD_PAIRING=0', 'VOICEREAD_PORT=8775', 'VOICEREAD_MODEL=1.7b', 'VOICEREAD_QUANT=Q4_K_M',
-            'VOICEREAD_DEVICE=CPU', 'VOICEREAD_DIRECTOR=0', 'VOICEREAD_DESIGN=0', 'VOICEREAD_DISCOVERY=0')
-          foreach ($n in 'VOICEREAD_MODEL', 'VOICEREAD_QUANT', 'VOICEREAD_DEVICE', 'VOICEREAD_DIRECTOR_DEVICE') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
-          $launcher = (Resolve-Path run2\voiceread-companion.ps1).Path
-          $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"") `
-            -RedirectStandardOutput companion-open.log -RedirectStandardError companion-open.err.log -PassThru
+          Add-Content -Path run2\settings.txt -Value @('# set for this check', 'VOICEREAD_PAIRING=0', 'VOICEREAD_PORT=8775', 'VOICEREAD_PANEL_PORT=8774', 'VOICEREAD_MODEL=1.7b',
+            'VOICEREAD_QUANT=Q4_K_M', 'VOICEREAD_DEVICE=CPU', 'VOICEREAD_DIRECTOR=0', 'VOICEREAD_DESIGN=0', 'VOICEREAD_DISCOVERY=0')
+          $proc = Start-Process (Resolve-Path run2\voiceread-companion.exe).Path -RedirectStandardOutput companion-open.log -RedirectStandardError companion-open.err.log -PassThru
           $B = 'http://127.0.0.1:8775'
           $up = $false
           for ($i = 0; $i -lt 150; $i++) {
@@ -664,13 +740,65 @@ jobs:
               node e2e.js
               if ($LASTEXITCODE -ne 0) { throw 'the web reader did not open without a code' }
             } finally { Pop-Location }
+            # the companion is ended the hard way: the speech server it started must not be left behind
+            Stop-Process -Id $proc.Id -Force
+            Start-Sleep -Seconds 3
+            if (Get-Process tts-server -ErrorAction SilentlyContinue) { throw 'the speech server outlived the companion' }
+            Write-Host 'ok   when the companion is killed, the speech server goes with it'
           } finally {
-            Get-Process tts-server -ErrorAction SilentlyContinue | Stop-Process -Force
             if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Get-Process tts-server -ErrorAction SilentlyContinue | Stop-Process -Force
             Write-Host '--- companion output ---'
             Get-Content companion-open.log -Tail 30 -ErrorAction SilentlyContinue
             Get-Content companion-open.err.log -Tail 20 -ErrorAction SilentlyContinue
           }
+
+      - name: Register it to start when the PC boots, and start it that way
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path run\voiceread-companion.exe).Path
+          & $exe --install-startup
+          if ($LASTEXITCODE -ne 0) { throw 'the startup task was not registered' }
+          $task = Get-ScheduledTask -TaskName 'VoiceRead Companion'
+          Write-Host "--- the task it registered: runs as $($task.Principal.UserId), logon type $($task.Principal.LogonType), run level $($task.Principal.RunLevel)"
+          Write-Host "    trigger: $($task.Triggers[0].CimClass.CimClassName); action: $($task.Actions[0].Execute) $($task.Actions[0].Arguments); time limit: $($task.Settings.ExecutionTimeLimit)"
+          if ($task.Triggers[0].CimClass.CimClassName -ne 'MSFT_TaskBootTrigger') { throw 'the task is not set to run at boot' }
+          if ($task.Principal.LogonType -ne 'S4U' -or $task.Principal.RunLevel -ne 'Limited') { throw 'the task would not run as the ordinary user without a stored password' }
+          if ($task.Actions[0].Execute -ne $exe -or $task.Actions[0].Arguments -ne '--service') { throw 'the task starts something else' }
+          $rule = Get-NetFirewallRule -DisplayName 'VoiceRead Companion' -ErrorAction SilentlyContinue
+          if (-not $rule -or $rule.Direction -ne 'Inbound' -or $rule.Action -ne 'Allow' -or "$($rule.Profile)" -match 'Public') { throw "the firewall rule is not as described: $($rule | Out-String)" }
+          Write-Host "ok   registered for boot; firewall rule for the speech server on: $($rule.Profile)"
+          try {
+            # a boot cannot be staged here; the task is started the way the boot would start it
+            Start-ScheduledTask -TaskName 'VoiceRead Companion'
+            $up = $false
+            for ($i = 0; $i -lt 180; $i++) {
+              & curl.exe -sf http://127.0.0.1:8765/health 2>$null | Out-Null
+              if ($LASTEXITCODE -eq 0) { $up = $true; break }
+              Start-Sleep -Seconds 2
+            }
+            if (-not $up) {
+              Get-ScheduledTaskInfo -TaskName 'VoiceRead Companion' | Format-List LastRunTime, LastTaskResult
+              Get-Content run\companion.log -Tail 40 -ErrorAction SilentlyContinue
+              throw 'it did not come up as a startup task'
+            }
+            $state = & curl.exe -sf http://127.0.0.1:8764/api/state | ConvertFrom-Json
+            if ($state.mode -ne 'service' -or $state.phase -ne 'running' -or -not $state.startup.installed) { throw "the control page does not describe it: $($state | ConvertTo-Json -Compress -Depth 4)" }
+            $p = Get-Process voiceread-companion
+            $code = (Get-Content run\pairing-code.txt -Raw).Trim()
+            & curl.exe -sf -H "Authorization: Bearer $code" http://127.0.0.1:8765/v1/models | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'it does not answer with the pairing code' }
+            Write-Host "ok   started as a startup task: session $($p.SessionId), answers with the pairing code, and its control page says so"
+          } finally {
+            & $exe --stop
+            Start-Sleep -Seconds 3
+            Stop-ScheduledTask -TaskName 'VoiceRead Companion' -ErrorAction SilentlyContinue
+            Get-Process voiceread-companion, tts-server, llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
+            & $exe --remove-startup
+          }
+          if (Get-ScheduledTask -TaskName 'VoiceRead Companion' -ErrorAction SilentlyContinue) { throw 'the startup task is still there' }
+          if (Get-NetFirewallRule -DisplayName 'VoiceRead Companion' -ErrorAction SilentlyContinue) { throw 'the firewall rule is still there' }
+          Write-Host 'ok   removed again: nothing starts at boot, and the firewall rule is gone'
 
       - uses: actions/upload-artifact@v4
         with:

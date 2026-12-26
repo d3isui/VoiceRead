@@ -17,15 +17,49 @@ only this computer can reach; the phone asks for it through the speech server.
 
 ## Start it
 
-**Windows:** unzip, then double-click `voiceread-companion.cmd`.
+**Windows:** unzip, then double-click `voiceread-companion.cmd`. The companion starts in the
+background and its control page opens in a window of its own.
 If Windows asks about the firewall, allow access on **Private networks** only.
 
-**Linux:** unpack, then run `./voiceread-companion.sh`.
+**Linux:** unpack, then run `./voiceread-companion.sh --open`. That also puts **VoiceRead
+Companion** in your applications menu for next time. To run it in a terminal instead, until
+Ctrl+C, leave `--open` off.
 For a graphics card you need the Vulkan loader and a driver (on Debian/Ubuntu:
 `sudo apt install libvulkan1 mesa-vulkan-drivers`). Without them it runs on the processor.
 
+## The control page
+
+The companion has a page of its own at `http://127.0.0.1:8764`, which is what the shortcut
+opens. It shows:
+
+- whether the companion is running, and the progress of the model downloads;
+- the **address and pairing code** to type into the phone app;
+- a switch for every setting (pairing code, web reader, describe a voice, director, which model,
+  graphics card or processor, port). Changes are saved at once and take effect when you press
+  **Restart now**;
+- **Start**, **Stop**, **Restart** and **Quit**, and the logs.
+
+The page is answered on this computer only. Other devices cannot reach it, and neither can a
+web site open in a browser on this computer. Anyone using this computer can open it.
+
+## Start when the PC boots
+
+On the control page, switch on **Start the companion when the PC is switched on**. Your system
+asks for an administrator's permission once. From the next boot the companion starts before
+anyone signs in, with no window; open the control page from the shortcut whenever you want it.
+
+- **Linux:** it is registered as a systemd service that runs as you, not as root. If no
+  password prompt can be shown, the page gives the command to run instead:
+  `sudo ./voiceread-companion --install-startup` (and `--remove-startup` to undo it).
+- **Windows:** it is registered as a startup task that runs as you, without storing your
+  password, and the speech server is let through Windows Firewall on private networks (nobody
+  is there at boot to answer the firewall's question). From an administrator terminal:
+  `voiceread-companion.exe --install-startup` and `--remove-startup`.
+- It belongs to this folder. After moving to a newer companion folder, switch it on again there.
+
 The first start downloads the models (about 7.2 GB: 2.4 GB for speech, 2 GB for "Describe a
-voice", 2.7 GB for the director). Then it prints:
+voice", 2.7 GB for the director); the control page shows how far each file is. Then the
+control page shows the address and pairing code, and a terminal start prints:
 
 ```
 In the phone app: Models -> PC companion
@@ -55,8 +89,9 @@ twice, the phone stays paired and your settings are kept.
 
 ## Switching the pairing code off
 
-Open `settings.txt` in the companion folder, remove the `#` in front of `VOICEREAD_PAIRING=0`,
-and start the companion again. Its window then shows `Pairing code  off`.
+On the control page, switch off **Ask for a pairing code** and press **Restart now**. (Or open
+`settings.txt` in the companion folder, remove the `#` in front of `VOICEREAD_PAIRING=0`, and
+start the companion again.) The page then shows the pairing code as off.
 
 With the code off:
 
@@ -164,12 +199,14 @@ Things to know:
 
 ## Options
 
-Set these in `settings.txt` in the companion folder (remove the `#` in front of a line), or as
+The control page has a switch for each of these. They are kept in `settings.txt` in the
+companion folder, which you can also edit by hand (remove the `#` in front of a line), or set as
 environment variables before starting; an environment variable wins over the file.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `VOICEREAD_PAIRING` | `0` switches the pairing code off (see above) | `1` |
+| `VOICEREAD_PANEL_PORT` | Port of the control page, on this computer only | `8764` |
 | `VOICEREAD_PORT` | Port to listen on | `8765` |
 | `VOICEREAD_MODEL` | `1.7b` (better voice) or `0.6b` (lighter) | `1.7b` |
 | `VOICEREAD_QUANT` | `Q8_0` (better) or `Q4_K_M` (smaller) | `Q8_0` |
