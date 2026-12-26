@@ -2,7 +2,9 @@
 # Downloads the speech model on first run, shows the address and pairing code to type into the
 # phone app or a browser, and starts the speech server for devices on the local network only.
 #
-# Optional settings (environment variables):
+# Optional settings. Put them in settings.txt next to this file (one NAME=value per line), or set
+# them as environment variables, which win over the file:
+#   VOICEREAD_PAIRING 0 switches the pairing code off: any device on your network can then use this PC  (default 1)
 #   VOICEREAD_PORT    port to listen on                      (default 8765)
 #   VOICEREAD_MODEL   1.7b (better voice) or 0.6b (lighter)   (default 1.7b)
 #   VOICEREAD_QUANT   Q8_0 (better) or Q4_K_M (smaller)       (default Q8_0)
@@ -19,6 +21,21 @@
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
+# settings.txt: lines such as VOICEREAD_PAIRING=0. Only names starting VOICEREAD_ are read, nothing in
+# the file is run, and a setting already given in the environment is left alone.
+$settingsFile = Join-Path $PSScriptRoot 'settings.txt'
+if (Test-Path $settingsFile) {
+    foreach ($line in Get-Content -LiteralPath $settingsFile) {
+        if ($line -cmatch '^\s*(VOICEREAD_[A-Z_]+)\s*=\s*(\S.*?)\s*$') {
+            $settingName = $Matches[1]
+            $settingValue = $Matches[2]
+            if (-not [Environment]::GetEnvironmentVariable($settingName)) {
+                [Environment]::SetEnvironmentVariable($settingName, $settingValue, 'Process')
+            }
+        }
+    }
+}
+
 $port   = if ($env:VOICEREAD_PORT)  { $env:VOICEREAD_PORT }  else { '8765' }
 $size   = if ($env:VOICEREAD_MODEL) { $env:VOICEREAD_MODEL } else { '1.7b' }
 $quant  = if ($env:VOICEREAD_QUANT) { $env:VOICEREAD_QUANT } else { 'Q8_0' }
@@ -29,6 +46,7 @@ $pcName       = $env:VOICEREAD_NAME
 $discovery    = ($env:VOICEREAD_DISCOVERY -ne '0')
 # the web reader's files come in the "web" folder next to this script
 $web          = ($env:VOICEREAD_WEB -ne '0') -and (Test-Path (Join-Path 'web' 'index.html'))
+$pairing      = ($env:VOICEREAD_PAIRING -ne '0')
 # The director: a language model that works out who is speaking each line of a book for the phone app.
 # It is a second program (llama.cpp's llama-server, in the "director" folder) that only this computer can reach.
 $directorExe  = Join-Path $PSScriptRoot 'director\llama-server.exe'
@@ -69,16 +87,21 @@ foreach ($entry in $files) {
 }
 
 # The pairing code is made once and kept, so the phone only needs it typed in once.
-$codeFile = 'pairing-code.txt'
-if (-not (Test-Path $codeFile) -or (Get-Item $codeFile).Length -eq 0) {
-    $alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
-    $rng   = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-    $bytes = New-Object byte[] 10
-    $rng.GetBytes($bytes)
-    $chars = foreach ($b in $bytes) { $alphabet[$b % $alphabet.Length] }
-    [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot $codeFile), (-join $chars))
+# With VOICEREAD_PAIRING=0 none is asked for (a code made earlier is kept for when it is switched back on).
+$code = ''
+if ($pairing) {
+    $codeFile = 'pairing-code.txt'
+    if (-not (Test-Path $codeFile) -or (Get-Item $codeFile).Length -eq 0) {
+        $alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+        $rng   = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+        $bytes = New-Object byte[] 10
+        $rng.GetBytes($bytes)
+        $chars = foreach ($b in $bytes) { $alphabet[$b % $alphabet.Length] }
+        [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot $codeFile), (-join $chars))
+    }
+    $code = (Get-Content $codeFile -Raw).Trim()
 }
-$code = (Get-Content $codeFile -Raw).Trim()
+$codeShown = if ($code) { $code } else { 'off (any device on this network can use this PC)' }
 
 # The address this computer uses on the local network.
 $lanIp = $null
@@ -93,10 +116,10 @@ Write-Host '  VoiceRead PC companion'
 Write-Host '  ----------------------'
 Write-Host '  In the phone app: Models -> PC companion'
 Write-Host "      Address       ${lanIp}:$port"
-Write-Host "      Pairing code  $code"
+Write-Host "      Pairing code  $codeShown"
 Write-Host ''
 if ($web) {
-    Write-Host "  In a browser on this network:  http://${lanIp}:$port   (asks for the same pairing code)"
+    Write-Host ("  In a browser on this network:  http://${lanIp}:$port" + $(if ($code) { '   (asks for the same pairing code)' } else { '' }))
     Write-Host "  In a browser on this computer: http://localhost:$port"
     Write-Host ''
 }
@@ -106,7 +129,8 @@ Write-Host '  Only devices on your local network are answered. Press Ctrl+C to s
 Write-Host '  If Windows asks about the firewall, allow access on Private networks only.'
 Write-Host ''
 
-$env:TTS_API_KEY = $code
+# an empty key means no pairing code is asked for
+if ($code) { $env:TTS_API_KEY = $code } else { Remove-Item Env:TTS_API_KEY -ErrorAction SilentlyContinue }
 $serverArgs = @('--model', (Join-Path 'models' $talker), '--codec', (Join-Path 'models' $codec),
                 '--host', '0.0.0.0', '--port', $port, '--lan-only', '--lang', 'auto', '--alias', $talker)
 if ($device) { $serverArgs += @('--device', $device) }

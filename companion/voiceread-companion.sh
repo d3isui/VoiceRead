@@ -3,7 +3,9 @@
 # Downloads the speech model on first run, shows the address and pairing code to type into the
 # phone app or a browser, and starts the speech server for devices on the local network only.
 #
-# Optional settings (environment variables):
+# Optional settings. Put them in settings.txt next to this file (one NAME=value per line), or set
+# them as environment variables, which win over the file:
+#   VOICEREAD_PAIRING 0 switches the pairing code off: any device on your network can then use this PC  (default 1)
 #   VOICEREAD_PORT    port to listen on                      (default 8765)
 #   VOICEREAD_MODEL   1.7b (better voice) or 0.6b (lighter)   (default 1.7b)
 #   VOICEREAD_QUANT   Q8_0 (better) or Q4_K_M (smaller)       (default Q8_0)
@@ -20,6 +22,20 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
+# settings.txt: lines such as VOICEREAD_PAIRING=0. Only names starting VOICEREAD_ are read, nothing in
+# the file is run, and a setting already given in the environment is left alone.
+if [ -f settings.txt ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        if [[ "$line" =~ ^[[:space:]]*(VOICEREAD_[A-Z_]+)[[:space:]]*=[[:space:]]*([^[:space:]].*)$ ]]; then
+            name="${BASH_REMATCH[1]}"
+            value="${BASH_REMATCH[2]}"
+            value="${value%"${value##*[![:space:]]}"}"
+            if [ -z "${!name:-}" ]; then export "$name=$value"; fi
+        fi
+    done < settings.txt
+fi
+
 PORT="${VOICEREAD_PORT:-8765}"
 MODEL_SIZE="${VOICEREAD_MODEL:-1.7b}"
 QUANT="${VOICEREAD_QUANT:-Q8_0}"
@@ -29,6 +45,7 @@ DESIGN_DEVICE="${VOICEREAD_DESIGN_DEVICE:-CPU}"
 PC_NAME="${VOICEREAD_NAME:-}"
 DISCOVERY="${VOICEREAD_DISCOVERY:-1}"
 WEB="${VOICEREAD_WEB:-1}"
+PAIRING="${VOICEREAD_PAIRING:-1}"
 DIRECTOR="${VOICEREAD_DIRECTOR:-1}"
 DIRECTOR_DEVICE="${VOICEREAD_DIRECTOR_DEVICE:-}"
 # The director: a language model that works out who is speaking each line of a book for the phone app.
@@ -71,13 +88,19 @@ for entry in "${files[@]}"; do
 done
 
 # The pairing code is made once and kept, so the phone only needs it typed in once.
-if [ ! -s pairing-code.txt ]; then
-    set +o pipefail
-    LC_ALL=C tr -dc 'ABCDEFGHJKMNPQRSTUVWXYZ23456789' < /dev/urandom | head -c 10 > pairing-code.txt
-    set -o pipefail
-    chmod 600 pairing-code.txt
+# With VOICEREAD_PAIRING=0 none is asked for (a code made earlier is kept for when it is switched back on).
+CODE=""
+if [ "$PAIRING" != "0" ]; then
+    if [ ! -s pairing-code.txt ]; then
+        set +o pipefail
+        LC_ALL=C tr -dc 'ABCDEFGHJKMNPQRSTUVWXYZ23456789' < /dev/urandom | head -c 10 > pairing-code.txt
+        set -o pipefail
+        chmod 600 pairing-code.txt
+    fi
+    CODE="$(cat pairing-code.txt)"
 fi
-CODE="$(cat pairing-code.txt)"
+CODE_SHOWN="${CODE:-off (any device on this network can use this PC)}"
+BROWSER_NOTE="$([ -n "$CODE" ] && echo "   (asks for the same pairing code)" || true)"
 
 # The address this computer uses on the local network (no traffic is sent to find it).
 # Either tool may be missing, which must not stop the launcher.
@@ -87,7 +110,7 @@ LAN_IP="$({ ip -4 route get 1.1.1.1 2>/dev/null || true; } | awk '{for (i = 1; i
 
 WEB_LINES=""
 [ "$WEB" != "0" ] && WEB_LINES="
-  In a browser on this network:  http://$LAN_IP:$PORT   (asks for the same pairing code)
+  In a browser on this network:  http://$LAN_IP:$PORT$BROWSER_NOTE
   In a browser on this computer: http://localhost:$PORT
 "
 
@@ -97,7 +120,7 @@ cat <<BANNER
   ----------------------
   In the phone app: Models -> PC companion
       Address       $LAN_IP:$PORT
-      Pairing code  $CODE
+      Pairing code  $CODE_SHOWN
 $WEB_LINES
   Describe a voice: $([ "$DESIGN" != "0" ] && echo "on" || echo "off")    Director (who is speaking): $([ "$DIRECTOR" != "0" ] && echo "on" || echo "off")
   Found by phones searching this network: $([ "$DISCOVERY" != "0" ] && echo "yes" || echo "no")
@@ -105,6 +128,7 @@ $WEB_LINES
 
 BANNER
 
+# an empty key means no pairing code is asked for
 export TTS_API_KEY="$CODE"
 export LD_LIBRARY_PATH="$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 args=(--model "models/$TALKER" --codec "models/$CODEC" --host 0.0.0.0 --port "$PORT" --lan-only --lang auto --alias "$TALKER")

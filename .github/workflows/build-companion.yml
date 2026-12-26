@@ -94,7 +94,7 @@ jobs:
           test -f pkg/VoiceRead-Companion/director/LICENSE-llama.cpp.txt
           test -f pkg/VoiceRead-Companion/director/libggml-vulkan.so || { echo "the director was built without graphics-card support"; exit 1; }
           chmod +x pkg/VoiceRead-Companion/director/llama-server
-          cp companion/voiceread-companion.sh companion/README.md pkg/VoiceRead-Companion/
+          cp companion/voiceread-companion.sh companion/README.md companion/settings.txt pkg/VoiceRead-Companion/
           cp -a companion/web pkg/VoiceRead-Companion/web
           cp third_party/qwentts.cpp/LICENSE pkg/VoiceRead-Companion/LICENSE-qwentts.txt
           chmod +x pkg/VoiceRead-Companion/voiceread-companion.sh pkg/VoiceRead-Companion/tts-server
@@ -305,6 +305,56 @@ jobs:
           # real Chrome, the packaged page, and real speech from the model on the runner's processor
           VR_URL=http://127.0.0.1:8765 VR_CODE="$(cat ../../run/pairing-code.txt)" VR_REAL=1 VR_SHOTS="$GITHUB_WORKSPACE/web-shots" node e2e.js
 
+      - name: Start it again with the pairing code switched off in settings.txt, and check what that opens and what it does not
+        run: |
+          set -euo pipefail
+          # a second copy of the package beside the first, sharing its downloaded models, set up the way a person would
+          cp -a pkg/VoiceRead-Companion run2
+          ln -s "$PWD/run/models" run2/models
+          cd run2
+          printf '%s\n' '# set for this check' 'VOICEREAD_PAIRING=0' 'VOICEREAD_PORT=8775' 'VOICEREAD_MODEL=1.7b' 'VOICEREAD_QUANT=Q4_K_M' \
+            'VOICEREAD_DEVICE=CPU' 'VOICEREAD_DIRECTOR=0' 'VOICEREAD_DESIGN=0' 'VOICEREAD_DISCOVERY=0' >> settings.txt
+          nohup ./voiceread-companion.sh > ../companion-open.log 2>&1 &
+          B=http://127.0.0.1:8775
+          for i in $(seq 1 120); do
+            if curl -sf "$B/health" > /dev/null; then break; fi
+            sleep 2
+          done
+          curl -sf "$B/health" > /dev/null || { echo "it did not start"; cat ../companion-open.log; exit 1; }
+          grep -q "Pairing code  off" ../companion-open.log || { echo "FAIL: the window does not say the code is off"; head -n 20 ../companion-open.log; exit 1; }
+          [ ! -e pairing-code.txt ] || { echo "FAIL: a pairing code was made although it is switched off"; exit 1; }
+          expect() {
+            want="$1"; shift
+            got="$(curl -s -o /dev/null -w '%{http_code}' "$@" || true)"
+            if [ "$got" != "$want" ]; then echo "FAIL: wanted $want, got $got for: $*"; exit 1; fi
+            echo "ok   $want  ${*: -2}"
+          }
+          # devices on the network need no code...
+          expect 200 "$B/v1/models"
+          expect 200 -H "Origin: http://127.0.0.1:8775" "$B/v1/models"
+          # ...but a page from another site, open in a browser on the network, is refused, whichever way it asks
+          expect 403 -H "Origin: https://example.org" "$B/v1/models"
+          expect 403 -H "Origin: null" "$B/v1/models"
+          expect 403 -X POST -H "Origin: https://example.org" -H "Content-Type: text/plain" -d '{}' "$B/v1/audio/voices"
+          expect 403 -X OPTIONS -H "Origin: https://example.org" -H "Access-Control-Request-Method: DELETE" "$B/v1/audio/voices/freeman"
+          expect 403 -H "Host: example.org:8775" "$B/v1/models"
+          expect 403 -H "Host: example.org:8775" -H "Origin: http://example.org:8775" "$B/v1/models"
+          if curl -s -D - -o /dev/null "$B/v1/models" | grep -qi '^access-control-allow-origin'; then echo "FAIL: other sites are told they may read the answers"; exit 1; fi
+          echo "ok   no answer invites other web sites in"
+          # ...and so is anything from outside the local network
+          sudo ip addr add 203.0.113.5/32 dev lo
+          expect 403 --interface 203.0.113.5 http://203.0.113.5:8775/v1/models
+          sudo ip addr del 203.0.113.5/32 dev lo
+          # speech without a code
+          curl -sf -H "Content-Type: application/json" --data-binary @../run/voice.json "$B/v1/audio/voices" > /dev/null
+          curl -sf -H "Content-Type: application/json" \
+            -d '{"input":"No code was needed for this.","voice":"freeman","language":"English","response_format":"wav","seed":42}' -o open.wav "$B/v1/audio/speech"
+          [ "$(head -c 4 open.wav)" = "RIFF" ] && [ "$(stat -c %s open.wav)" -gt 48000 ] || { echo "FAIL: no speech without a code"; exit 1; }
+          echo "ok   speech made without a code: $(stat -c %s open.wav) bytes"
+          # the web reader opens without asking for one
+          (cd ../companion/web-tests && VR_URL="$B" VR_NO_CODE=1 VR_ONLY_CONNECT=1 node e2e.js)
+          pkill -f -- "--port 8775" || true
+
       - name: Show the companion's log
         if: always()
         run: |
@@ -405,7 +455,7 @@ jobs:
           if (-not $server) { throw 'tts-server.exe was not built' }
           Copy-Item (Join-Path $server.DirectoryName 'tts-server.exe') $out
           Copy-Item (Join-Path $server.DirectoryName '*.dll') $out
-          Copy-Item companion\voiceread-companion.cmd, companion\voiceread-companion.ps1, companion\README.md $out
+          Copy-Item companion\voiceread-companion.cmd, companion\voiceread-companion.ps1, companion\README.md, companion\settings.txt $out
           Copy-Item -Recurse companion\web (Join-Path $out 'web')
           Copy-Item third_party\qwentts.cpp\LICENSE (Join-Path $out 'LICENSE-qwentts.txt')
           # the Visual C++ and OpenMP runtime files, so the PC needs no separate install
@@ -570,6 +620,56 @@ jobs:
             Write-Host '--- companion output ---'
             Get-Content companion.log -Tail 60 -ErrorAction SilentlyContinue
             Get-Content companion.err.log -Tail 60 -ErrorAction SilentlyContinue
+          }
+
+      - name: Start it again with the pairing code switched off in settings.txt
+        shell: pwsh
+        run: |
+          # a second copy of the package beside the first, sharing its downloaded models, set up the way a person would
+          Copy-Item -Recurse pkg\VoiceRead-Companion run2
+          New-Item -ItemType Junction -Path run2\models -Target (Resolve-Path run\models).Path | Out-Null
+          Add-Content -Path run2\settings.txt -Value @('# set for this check', 'VOICEREAD_PAIRING=0', 'VOICEREAD_PORT=8775', 'VOICEREAD_MODEL=1.7b', 'VOICEREAD_QUANT=Q4_K_M',
+            'VOICEREAD_DEVICE=CPU', 'VOICEREAD_DIRECTOR=0', 'VOICEREAD_DESIGN=0', 'VOICEREAD_DISCOVERY=0')
+          foreach ($n in 'VOICEREAD_MODEL', 'VOICEREAD_QUANT', 'VOICEREAD_DEVICE', 'VOICEREAD_DIRECTOR_DEVICE') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+          $launcher = (Resolve-Path run2\voiceread-companion.ps1).Path
+          $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"") `
+            -RedirectStandardOutput companion-open.log -RedirectStandardError companion-open.err.log -PassThru
+          $B = 'http://127.0.0.1:8775'
+          $up = $false
+          for ($i = 0; $i -lt 150; $i++) {
+            & curl.exe -sf "$B/health" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $up = $true; break }
+            if ($proc.HasExited) { break }
+            Start-Sleep -Seconds 2
+          }
+          try {
+            if (-not $up) { throw 'it did not start' }
+            if (-not (Select-String -Path companion-open.log -Pattern 'Pairing code  off' -Quiet)) { throw 'the window does not say the code is off' }
+            if (Test-Path run2\pairing-code.txt) { throw 'a pairing code was made although it is switched off' }
+            function Expect([string]$want, [string[]]$curlArgs) {
+              $got = & curl.exe -s -o NUL -w '%{http_code}' @curlArgs
+              if ($got -ne $want) { throw "wanted $want, got $got for: $curlArgs" }
+              Write-Host "ok   $want  $($curlArgs[-2..-1] -join ' ')"
+            }
+            Expect '200' @("$B/v1/models")
+            Expect '200' @('-H', 'Origin: http://127.0.0.1:8775', "$B/v1/models")
+            Expect '403' @('-H', 'Origin: https://example.org', "$B/v1/models")
+            Expect '403' @('-X', 'POST', '-H', 'Origin: https://example.org', '-H', 'Content-Type: text/plain', '-d', '{}', "$B/v1/audio/voices")
+            Expect '403' @('-H', 'Host: example.org:8775', "$B/v1/models")
+            Push-Location companion\web-tests
+            try {
+              $env:VR_URL = $B
+              $env:VR_NO_CODE = '1'
+              $env:VR_ONLY_CONNECT = '1'
+              node e2e.js
+              if ($LASTEXITCODE -ne 0) { throw 'the web reader did not open without a code' }
+            } finally { Pop-Location }
+          } finally {
+            Get-Process tts-server -ErrorAction SilentlyContinue | Stop-Process -Force
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Write-Host '--- companion output ---'
+            Get-Content companion-open.log -Tail 30 -ErrorAction SilentlyContinue
+            Get-Content companion-open.err.log -Tail 20 -ErrorAction SilentlyContinue
           }
 
       - uses: actions/upload-artifact@v4

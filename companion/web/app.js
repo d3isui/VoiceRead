@@ -121,7 +121,7 @@
     options = options || {};
     var headers = {};
     var code = settings.get('code', '');
-    if (code) headers.Authorization = 'Bearer ' + code;
+    if (code && !options.noCode && state.needCode !== false) headers.Authorization = 'Bearer ' + code;
     var body;
     if (options.json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(options.json); }
     return fetch(path, {
@@ -152,6 +152,7 @@
     books: [],
     voices: [],
     server: { checked: false, ok: false, design: false, model: '', problem: '' },
+    needCode: null, // does this PC ask for a pairing code? null until it has been asked
     // reader
     book: null,
     chapter: 0,
@@ -174,6 +175,15 @@
   function fixes() { return settings.get('fixes', []); }
   var pronounce = C.pronouncer(fixes());
   function setFixes(list) { settings.set('fixes', list); pronounce = C.pronouncer(list); audioCache.clear(); }
+
+  /** Finds out whether this PC asks for a pairing code at all (it can be switched off on the PC). */
+  function learnNeedCode() {
+    return api('/v1/models', { noCode: true }).then(function () {
+      state.needCode = false;
+    }, function (e) {
+      if (e.status === 401) state.needCode = true; // anything else (the PC is off, say) leaves it unknown
+    });
+  }
 
   function checkServer() {
     return api('/v1/models').then(function (j) {
@@ -404,8 +414,12 @@
   function route() {
     var hash = location.hash || '#/';
     var read = /^#\/read\/([\w-]+)$/.exec(hash);
-    if (!settings.get('code', '')) { leaveReader(); showConnect(''); return; }
-    if (hash === '#/connect') { leaveReader(); showConnect(state.server.problem || ''); return; }
+    var codeWanted = state.needCode !== false;
+    if (codeWanted && !settings.get('code', '')) { leaveReader(); showConnect(state.server.problem || ''); return; }
+    if (hash === '#/connect') {
+      if (!codeWanted) { go('#/'); return; }
+      leaveReader(); showConnect(state.server.problem || ''); return;
+    }
     if (read) {
       var book = state.books.find(function (b) { return b.id === read[1]; });
       if (book) { showReader(book); return; }
@@ -1064,10 +1078,12 @@
     show(h('div', { class: 'page' }, masthead('settings'),
       h('h2', null, 'This PC'),
       h('p', null, server),
-      h('button', {
-        type: 'button',
-        onclick: function () { settings.remove('code'); state.server.problem = ''; go('#/connect'); }
-      }, 'Forget the pairing code'),
+      state.needCode === false
+        ? h('p', { class: 'hint', id: 'no-code-note' }, 'This PC asks for no pairing code: it is switched off there, so any device on this network can use it.')
+        : h('button', {
+          type: 'button',
+          onclick: function () { settings.remove('code'); state.server.problem = ''; go('#/connect'); }
+        }, 'Forget the pairing code'),
 
       h('h2', null, 'Pronunciation fixes'),
       h('p', null, 'Tell the voice how to say a name or word. The page keeps the story’s own spelling.'),
@@ -1109,11 +1125,12 @@
   }, function () {
     state.server.problem = 'This browser will not let the page keep stories (a private window does that). Stories added now are lost when the page closes.';
   }).then(function () {
-    if (!settings.get('code', '')) { route(); return; }
-    route();
-    return checkServer().then(function () {
+    // with a code already kept, show the library at once; otherwise first see whether this PC wants one
+    var painted = !!settings.get('code', '');
+    if (painted) route();
+    return learnNeedCode().then(checkServer).then(function () {
       if (!state.server.ok && state.server.status === 401) { settings.remove('code'); go('#/connect'); return; }
-      if (!state.book) route();
+      if (!painted || !state.book) route();
     });
   });
 

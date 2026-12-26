@@ -49,9 +49,29 @@ Turn the switch off to go back to generating on the phone.
 code. In the app tap **Add a PC** for each, then tap the one you want to use. **Check all** shows
 which of them are running right now.
 
-**Updating from an older companion folder:** copy the `models` folder and `pairing-code.txt` from
-the old folder into the new one before starting, so nothing is downloaded twice and the phone
-stays paired.
+**Updating from an older companion folder:** copy the `models` folder, `pairing-code.txt` and
+`settings.txt` from the old folder into the new one before starting, so nothing is downloaded
+twice, the phone stays paired and your settings are kept.
+
+## Switching the pairing code off
+
+Open `settings.txt` in the companion folder, remove the `#` in front of `VOICEREAD_PAIRING=0`,
+and start the companion again. Its window then shows `Pairing code  off`.
+
+With the code off:
+
+- Every device on your home network can use this PC for speech, voices and the director, and
+  anyone on the network can open the web reader. That includes guests on your Wi-Fi and any
+  other gadget on the network.
+- In the phone app, leave the pairing code empty when you add the PC. A PC found with **Find
+  PCs** says that it asks for none. The web reader opens straight away.
+- Devices outside your network are still refused.
+- Web sites are still refused. Without this, any web page open in a browser on your network
+  could quietly use the PC, including speaking in a voice you have saved. So when a browser
+  says a request comes from another site's page, or the page reached this PC under a name that
+  is not a local one, the request is turned away.
+
+Put the `#` back to switch the code on again; the code you had before is kept.
 
 ## Read in a browser
 
@@ -126,8 +146,9 @@ Things to know:
 
 - The server refuses any device whose address is not a home-network address
   (10.x, 172.16-31.x, 192.168.x, or the IPv6 equivalents), even if your router forwards a port to it.
-- Every request for speech or voices needs the pairing code. It is created on first start and
-  kept in `pairing-code.txt`. Delete that file to get a new one.
+- Every request for speech or voices needs the pairing code, unless you have switched it off
+  (see "Switching the pairing code off"). It is created on first start and kept in
+  `pairing-code.txt`. Delete that file to get a new one.
 - The director program listens on this computer alone (127.0.0.1) and wants a key that the
   launcher makes afresh on every start and hands only to the speech server. Phones reach it only
   through the speech server, which asks for the pairing code first.
@@ -143,10 +164,12 @@ Things to know:
 
 ## Options
 
-Set these as environment variables before starting:
+Set these in `settings.txt` in the companion folder (remove the `#` in front of a line), or as
+environment variables before starting; an environment variable wins over the file.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `VOICEREAD_PAIRING` | `0` switches the pairing code off (see above) | `1` |
 | `VOICEREAD_PORT` | Port to listen on | `8765` |
 | `VOICEREAD_MODEL` | `1.7b` (better voice) or `0.6b` (lighter) | `1.7b` |
 | `VOICEREAD_QUANT` | `Q8_0` (better) or `Q4_K_M` (smaller) | `Q8_0` |

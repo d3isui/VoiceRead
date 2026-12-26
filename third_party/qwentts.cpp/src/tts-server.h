@@ -210,6 +210,61 @@ static bool tts_const_time_eq(const std::string & x, const std::string & y) {
 // disables discovery: the server itself is unaffected.
 static const char * const TTS_DISCOVERY_PROBE = "VOICEREAD-DISCOVER 1";
 
+// True when a request's Host header names this machine the way a device on
+// the local network would: an address written in numbers, "localhost", a bare
+// name ("den-pc") or a name under a home-network ending. A web page elsewhere
+// that points its own domain at this machine (DNS rebinding) arrives with that
+// domain here, and is told apart by it. An absent header is not a browser.
+static bool tts_host_is_local_name(const std::string & host_header) {
+    std::string host = host_header;
+    for (char & c : host) {
+        if (c >= 'A' && c <= 'Z') {
+            c = (char) (c - 'A' + 'a');
+        }
+    }
+    if (host.empty()) {
+        return true;
+    }
+    if (host[0] == '[') {
+        return host.find(']') != std::string::npos;  // an IPv6 address
+    }
+    size_t colon = host.rfind(':');
+    if (colon != std::string::npos) {
+        host.resize(colon);
+    }
+    if (host.empty()) {
+        return false;
+    }
+    if (host.find_first_not_of("0123456789.") == std::string::npos) {
+        return true;  // an IPv4 address
+    }
+    if (host == "localhost" || host.find('.') == std::string::npos) {
+        return true;
+    }
+    for (const char * ending : { ".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost" }) {
+        const size_t n = strlen(ending);
+        if (host.size() > n && host.compare(host.size() - n, n, ending) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when a browser says the request was made by a page of this same server
+// (its Origin is http://<the Host it asked>). Any other origin, "null" included,
+// is a page from somewhere else.
+static bool tts_origin_is_own(const std::string & origin_in, const std::string & host_in) {
+    std::string origin = origin_in, host = host_in;
+    for (std::string * s : { &origin, &host }) {
+        for (char & c : *s) {
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c - 'A' + 'a');
+            }
+        }
+    }
+    return !host.empty() && origin == "http://" + host;
+}
+
 static std::string tts_discovery_reply(const server_config & cfg, const tts_backend & be) {
     std::string name = cfg.name;
     if (name.empty()) {
@@ -880,6 +935,25 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
             tts_json_error(res, 403, "forbidden", "this server only answers the local network");
             return httplib::Server::HandlerResponse::Handled;
         }
+        // Home use with the pairing code switched off (lan_only, no api_key): any
+        // device on the network may use the server, but a web page from somewhere
+        // else, open in a browser on that network, may not use it through that
+        // browser. Browsers name the page a request comes from (Origin) and the
+        // name the page used for this machine (Host); programs such as the phone
+        // app send no Origin.
+        if (cfg.lan_only && cfg.api_key.empty()) {
+            const std::string host = req.get_header_value("Host");
+            if (!tts_host_is_local_name(host)) {
+                qt_log(QT_LOG_WARN, "[Server] refused a request for host %s: not a local name for this machine", host.c_str());
+                tts_json_error(res, 403, "forbidden", "this server is reached by its local address");
+                return httplib::Server::HandlerResponse::Handled;
+            }
+            if (req.has_header("Origin") && !tts_origin_is_own(req.get_header_value("Origin"), host)) {
+                qt_log(QT_LOG_WARN, "[Server] refused a request made by a page from %s", req.get_header_value("Origin").c_str());
+                tts_json_error(res, 403, "forbidden", "requests from other web pages are refused");
+                return httplib::Server::HandlerResponse::Handled;
+            }
+        }
         // With a web page being served, reading its files and /health is open and
         // everything else needs the pairing code: any request that is not a plain
         // GET or HEAD, and any path with "/v1/" in it (the API), wherever in the
@@ -901,9 +975,9 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
     });
 
     // permissive CORS so a browser client can call the API directly. With a
-    // pairing code in force the server is not meant for web pages, so no
-    // cross-origin access is offered.
-    if (cfg.api_key.empty()) {
+    // pairing code in force, or in home use (lan_only), the server is not meant
+    // for other sites' web pages, so no cross-origin access is offered.
+    if (cfg.api_key.empty() && !cfg.lan_only) {
         svr.set_default_headers({
             { "Access-Control-Allow-Origin", "*" }
         });
@@ -960,7 +1034,9 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
         qt_log(QT_LOG_INFO, "[Server] director requests go to 127.0.0.1:%d", cfg.director_port);
     }
     if (cfg.api_key.empty() && !tts_addr_is_local(cfg.host)) {
-        qt_log(QT_LOG_WARN, "[Server] listening beyond this machine without --api-key: anyone who can reach it can use it");
+        qt_log(QT_LOG_WARN, cfg.lan_only
+                   ? "[Server] no pairing code: every device on the local network can use this server"
+                   : "[Server] listening beyond this machine without --api-key: anyone who can reach it can use it");
     }
     // Discovery only makes sense for a server other devices can reach.
     std::atomic<bool> discovery_stop{ false };

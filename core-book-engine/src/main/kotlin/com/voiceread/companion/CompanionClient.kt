@@ -313,6 +313,7 @@ class CompanionClient(address: String, private val pairingCode: String) {
     }
 
     private fun failure(code: Int, detail: String): Exception = when {
+        code == 401 && pairingCode.isBlank() -> CompanionException("This PC companion asks for a pairing code. Type the pairing code shown on the PC.")
         code == 401 -> CompanionException("The PC companion didn't accept the pairing code. Check it against the code shown on the PC.")
         code == 403 -> CompanionException("The PC companion refused this phone. It only answers devices on its own local network.")
         detail.contains("unknown voice", ignoreCase = true) -> UnknownVoiceException(detail)

@@ -6,7 +6,9 @@
  *   VR_URL=http://127.0.0.1:8765 VR_CODE=<pairing code> node companion/web-tests/e2e.js
  *
  * Optional: CHROME (path to Chrome or Chromium), VR_SHOTS (folder for screenshots),
- * VR_REAL=1 when the companion has a real speech model (slower, so it waits longer).
+ * VR_REAL=1 when the companion has a real speech model (slower, so it waits longer),
+ * VR_NO_CODE=1 when the companion was started with its pairing code switched off,
+ * VR_ONLY_CONNECT=1 to stop once the page has connected.
  */
 const fs = require('fs');
 const os = require('os');
@@ -18,6 +20,7 @@ const { wip, epub3, zip } = require('./fixtures.js');
 const URL_BASE = (process.env.VR_URL || 'http://127.0.0.1:8765').replace(/\/$/, '');
 const CODE = process.env.VR_CODE || '';
 const REAL = process.env.VR_REAL === '1';
+const NO_CODE = process.env.VR_NO_CODE === '1';
 const SHOTS = process.env.VR_SHOTS || '';
 const SLOW = REAL ? 600000 : 20000; // making speech on a build machine's processor takes minutes
 
@@ -87,19 +90,37 @@ async function main() {
   const response = await page.goto(URL_BASE + '/', { waitUntil: 'networkidle0' });
   check(response.status() === 200, 'the page loads without a pairing code');
   check(/default-src 'none'/.test(response.headers()['content-security-policy'] || ''), 'it comes with a strict content security policy');
-  await page.waitForSelector('#code');
-  ok('it asks for the pairing code first');
-  await shot('1-connect');
+  if (NO_CODE) {
+    await page.waitForSelector('.masthead');
+    check(!(await page.$('#code')) && (await text('.empty .lead')).includes('Add a story'),
+      'with the pairing code switched off on the PC, the library opens without asking for one');
+    await clickText('Settings');
+    await page.waitForSelector('#no-code-note');
+    check((await page.$$eval('button', (els) => els.filter((b) => /pairing code/i.test(b.textContent)).length)) === 0,
+      'Settings says this PC asks for no code and offers nothing to forget');
+    await clickText('Library');
+    await page.waitForSelector('.empty .lead');
+  } else {
+    await page.waitForSelector('#code');
+    ok('it asks for the pairing code first');
+    await shot('1-connect');
 
-  await page.type('#code', 'WRONGCODE1');
-  await clickText('Connect');
-  await page.waitForFunction(() => /not accepted/.test(document.querySelector('.error').textContent));
-  ok('a wrong code is turned away with a plain message');
-  await page.$eval('#code', (el) => { el.value = ''; });
-  await page.type('#code', CODE);
-  await clickText('Connect');
-  await page.waitForSelector('.masthead');
-  check((await text('.empty .lead')).includes('Add a story'), 'the right code opens an empty library that says what to do');
+    await page.type('#code', 'WRONGCODE1');
+    await clickText('Connect');
+    await page.waitForFunction(() => /not accepted/.test(document.querySelector('.error').textContent));
+    ok('a wrong code is turned away with a plain message');
+    await page.$eval('#code', (el) => { el.value = ''; });
+    await page.type('#code', CODE);
+    await clickText('Connect');
+    await page.waitForSelector('.masthead');
+    check((await text('.empty .lead')).includes('Add a story'), 'the right code opens an empty library that says what to do');
+  }
+  if (process.env.VR_ONLY_CONNECT === '1') {
+    check(problems.length === 0, 'no script errors, no dialogs' + (problems.length ? ': ' + problems.join('; ') : ''));
+    await browser.close();
+    console.log('\n' + passed + ' checks passed');
+    return;
+  }
 
   // ---- make a voice from a description
   await clickText('Voices');

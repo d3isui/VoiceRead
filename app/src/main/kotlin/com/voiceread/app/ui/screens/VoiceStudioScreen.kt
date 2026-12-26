@@ -671,7 +671,7 @@ private fun DescribeVoiceCard(
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val pc = companion.current
-    val canUsePc = pc != null && pc.address.isNotBlank() && pc.pairingCode.isNotBlank()
+    val canUsePc = pc != null && pc.address.isNotBlank()
 
     Surface(
         shape = RoundedCornerShape(20.dp),

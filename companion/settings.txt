@@ -1,0 +1,38 @@
+# VoiceRead PC companion settings.
+#
+# To change a setting, remove the "#" in front of its line and edit the value, then start the
+# companion again. When you move to a newer companion folder, copy this file across with the
+# "models" folder and "pairing-code.txt".
+
+# Pairing code. 1 = devices must give the code this PC shows (the default).
+# 0 = no code: every device on your home network can use this PC for speech, voices and the
+# director, and anyone on the network can open the web reader. Devices outside your network are
+# still refused, and so are other web sites trying to reach this PC through a browser on it.
+#VOICEREAD_PAIRING=0
+
+# Port to listen on.
+#VOICEREAD_PORT=8765
+
+# Speech model: 1.7b (better voice) or 0.6b (lighter); Q8_0 (better) or Q4_K_M (smaller).
+#VOICEREAD_MODEL=1.7b
+#VOICEREAD_QUANT=Q8_0
+
+# Where speech is made: Vulkan0 (first graphics card), CPU. Left out, the best available is used.
+#VOICEREAD_DEVICE=CPU
+
+# "Describe a voice": 0 turns it off and skips its 2 GB model. Where it runs: CPU or Vulkan0.
+#VOICEREAD_DESIGN=0
+#VOICEREAD_DESIGN_DEVICE=Vulkan0
+
+# The director (who is speaking): 0 turns it off and skips its 2.7 GB model.
+# CPU keeps it off the graphics card. Another model: a GGUF file you have put in "models".
+#VOICEREAD_DIRECTOR=0
+#VOICEREAD_DIRECTOR_DEVICE=CPU
+#VOICEREAD_DIRECTOR_MODEL=another-model.gguf
+
+# The web reader (the page browsers open): 0 turns it off.
+#VOICEREAD_WEB=0
+
+# Being found by phones that search the network: 0 stops answering. The name they see.
+#VOICEREAD_DISCOVERY=0
+#VOICEREAD_NAME=Den PC

@@ -381,11 +381,12 @@ private fun PcCompanionCard(
                             TextButton(
                                 enabled = state.pcs.size < SavedPcs.MAX,
                                 onClick = {
-                                    // only the pairing code is left to type
+                                    // only the pairing code is left to type, and not even that when the PC has it switched off
                                     name = pc.name
                                     address = pc.address
                                     code = ""
-                                    result = "Type the pairing code shown on ${pc.name}, then tap Save and test."
+                                    result = if (pc.needsPairingCode) "Type the pairing code shown on ${pc.name}, then tap Save and test."
+                                    else "${pc.name} asks for no pairing code. Tap Save and test."
                                     editing = EDITOR_NEW
                                 }
                             ) { Text("Add") }
@@ -473,7 +474,7 @@ private fun PcCompanionCard(
                     value = code,
                     onValueChange = { code = it },
                     singleLine = true,
-                    label = { Text("Pairing code shown on that PC") },
+                    label = { Text("Pairing code shown on that PC (empty if it is switched off there)") },
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -530,7 +531,7 @@ private fun PcCompanionCard(
             }
             if (state.enabled && !state.isUsable) {
                 Text(
-                    "Add a PC with its address and pairing code, then tap Save and test. Until then the phone's own engine is used.",
+                    "Add a PC with its address, and its pairing code if it asks for one, then tap Save and test. Until then the phone's own engine is used.",
                     color = colors.textSecondary,
                     fontSize = 11.5.sp
                 )
