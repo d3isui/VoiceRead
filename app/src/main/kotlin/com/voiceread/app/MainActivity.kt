@@ -781,6 +781,11 @@ class MainActivity : ComponentActivity() {
                                         appInstance.playbackController.stopPlaybackOnly()
                                     }
                                     appInstance.repository.deleteBook(book)
+                                    // English fork: saved audio goes with the book (kept books are never cleaned up automatically)
+                                    if (playbackState.isPrecaching && playbackState.precacheBookId == book.id) {
+                                        appInstance.playbackController.cancelPrecache()
+                                    }
+                                    kotlinx.coroutines.withContext(Dispatchers.IO) { appInstance.audioCache.deleteBookAudio(book.id) }
                                     emitMessage("Removed “${book.title}” from your library")
                                 }
                             },
@@ -1163,6 +1168,9 @@ class MainActivity : ComponentActivity() {
         var scriptLines by remember(bookId) { mutableStateOf<List<ScriptLine>>(emptyList()) }
         var scriptReloadToken by remember { mutableIntStateOf(0) }
         var chapterCachedCount by remember(bookId) { mutableIntStateOf(0) }
+        // English fork: how much audio is saved for this book (whole-book caching)
+        var bookAudioBytes by remember(bookId) { mutableStateOf(0L) }
+        var bookAudioToken by remember { mutableIntStateOf(0) }
 
         val companionState by com.voiceread.app.service.CompanionSettings.of(appInstance).state.collectAsState()
 
@@ -1218,6 +1226,11 @@ class MainActivity : ComponentActivity() {
                 )
                 appInstance.audioCache.countCached(keys)
             }
+        }
+
+        // recounted when caching starts, stops or finishes a chapter, not on every saved line
+        LaunchedEffect(bookId, playbackState.isPrecaching, playbackState.precacheChaptersDone, bookAudioToken) {
+            bookAudioBytes = kotlinx.coroutines.withContext(Dispatchers.IO) { appInstance.audioCache.bookBytes(bookId) }
         }
 
         fun launchPlaybackForChapter(targetBook: BookEntity, chIdx: Int, startOrder: Int) {
@@ -1300,6 +1313,34 @@ class MainActivity : ComponentActivity() {
                         characters = characters,
                         voices = voices
                     )
+                }
+            },
+            bookAudioBytes = bookAudioBytes,
+            onToggleBookCache = {
+                val cachingThisBook = playbackState.isPrecaching && playbackState.precacheWholeBook &&
+                    playbackState.precacheBookId == currentBook.id
+                if (cachingThisBook) {
+                    appInstance.playbackController.cancelPrecache()
+                } else {
+                    appInstance.playbackController.startBookPrecache(
+                        bookId = currentBook.id,
+                        bookTitle = currentBook.title,
+                        chapterCount = chapters.size,
+                        startChapter = activeChapterIdx,
+                        characters = characters,
+                        voices = voices,
+                        loadChapterLines = { idx -> appInstance.repository.loadChapterScript(currentBook, idx) }
+                    )
+                }
+            },
+            onDeleteBookAudio = {
+                if (playbackState.isPrecaching && playbackState.precacheBookId == currentBook.id) {
+                    appInstance.playbackController.cancelPrecache()
+                }
+                scope.launch {
+                    kotlinx.coroutines.withContext(Dispatchers.IO) { appInstance.audioCache.deleteBookAudio(currentBook.id) }
+                    bookAudioToken++
+                    emitMessage("Deleted the saved audio for this book")
                 }
             },
             onSelectTtsEngine = onSelectTtsEngine,

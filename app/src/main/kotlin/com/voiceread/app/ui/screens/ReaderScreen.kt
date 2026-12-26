@@ -49,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -111,7 +112,11 @@ fun ReaderScreen(
     onChangeSpeed: (Float) -> Unit = {},
     onChangeDspPreset: (String) -> Unit = {},
     onChangeCustomVoiceMode: (Int) -> Unit = {},
-    initialTheaterMode: Boolean = false
+    initialTheaterMode: Boolean = false,
+    // English fork: whole-book caching for offline listening
+    bookAudioBytes: Long = 0L,
+    onToggleBookCache: () -> Unit = {},
+    onDeleteBookAudio: () -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
     val haptics = LocalHapticFeedback.current
@@ -509,6 +514,15 @@ fun ReaderScreen(
             Column(modifier = Modifier.fillMaxHeight(0.75f).padding(horizontal = 20.dp)) {
                 Text("Contents (${chapters.size} chapters)", color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
+                OfflineBookCard(
+                    cachingThisBook = playback.isPrecaching && playback.precacheWholeBook && playback.precacheBookId == book.id,
+                    playback = playback,
+                    engineLabel = ModelDownloadManager.shortLabelForEngine(activeTtsEngineId),
+                    bookAudioBytes = bookAudioBytes,
+                    onToggleBookCache = onToggleBookCache,
+                    onDeleteBookAudio = onDeleteBookAudio
+                )
+                Spacer(Modifier.height(10.dp))
                 val tocState = rememberLazyListState(initialFirstVisibleItemIndex = currentChapterIndex.coerceAtLeast(0))
                 LazyColumn(state = tocState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(chapters, key = { it.chapterIndex }) { ch ->
@@ -763,6 +777,73 @@ fun ReaderScreen(
             }
         }
     }
+}
+
+/**
+ * English fork: "Cache whole book". Makes the audio for every chapter now (with the PC companion when
+ * it is switched on) and keeps it on the phone, so the book plays anywhere afterwards.
+ */
+@Composable
+private fun OfflineBookCard(
+    cachingThisBook: Boolean,
+    playback: PlaybackUiState,
+    engineLabel: String,
+    bookAudioBytes: Long,
+    onToggleBookCache: () -> Unit,
+    onDeleteBookAudio: () -> Unit
+) {
+    val colors = LocalVoiceReadColors.current
+    var confirmDelete by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceElevated,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 2.dp)) {
+            Text("Offline listening", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = if (cachingThisBook) {
+                    "Caching chapter ${(playback.precacheChaptersDone + 1).coerceAtMost(playback.precacheChapterCount)} of " +
+                        "${playback.precacheChapterCount} (line ${playback.precacheDone}/${playback.precacheTotal}). " +
+                        "You can leave this screen. Pressing play pauses it."
+                } else {
+                    "Makes the audio for every chapter now (engine: $engineLabel) and keeps it on this phone. " +
+                        "About 170 MB per hour of audio."
+                },
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            if (bookAudioBytes > 0L) {
+                Text(
+                    text = "Saved for this book: ${formatAudioSize(bookAudioBytes)}",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { confirmDelete = false; onToggleBookCache() }) {
+                    Text(if (cachingThisBook) "Stop" else "Cache whole book")
+                }
+                if (bookAudioBytes > 0L && !cachingThisBook) {
+                    TextButton(
+                        onClick = {
+                            if (confirmDelete) {
+                                confirmDelete = false
+                                onDeleteBookAudio()
+                            } else {
+                                confirmDelete = true
+                            }
+                        }
+                    ) { Text(if (confirmDelete) "Tap again to delete" else "Delete saved audio") }
+                }
+            }
+        }
+    }
+}
+
+private fun formatAudioSize(bytes: Long): String {
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1024.0) String.format(java.util.Locale.US, "%.1f GB", mb / 1024.0) else String.format(java.util.Locale.US, "%.0f MB", mb)
 }
 
 @Composable

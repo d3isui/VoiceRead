@@ -39,7 +39,11 @@ data class CachedLineAudio(
  *  - 读写自动保留原生 WAV 采样率头，定制 VITS 44.1kHz 全链路零重采样损毁；
  *  - 命中缓存毫秒级直读播放（0% TTS CPU / 0 内存），未命中边播边自动缓存。
  */
-class ChapterAudioCacheManager(val cacheRoot: File) {
+class ChapterAudioCacheManager(
+    val cacheRoot: File,
+    private val maxCacheBytes: Long = MAX_CACHE_BYTES,
+    private val evictTargetBytes: Long = EVICT_TARGET_BYTES
+) {
     constructor(context: Context) : this(File(context.filesDir, "audio_cache").apply { mkdirs() })
 
     companion object {
@@ -50,6 +54,17 @@ class ChapterAudioCacheManager(val cacheRoot: File) {
         private const val EVICT_TARGET_BYTES = 510L * 1024L * 1024L
 
         fun formatSpeedBucket(speed: Float): String = String.format(java.util.Locale.US, "%.2f", speed)
+
+        // English fork: audio made by the PC companion, and the phone engines it can stand in for
+        const val PC_TIER = "pc"
+        const val PC_MODEL_VERSION = "pc_v1"
+        private val PHONE_QWEN_TIERS = setOf("17b", "06b")
+
+        /** English fork: marks a book whose audio was saved on purpose and must not be cleaned up automatically. */
+        private const val KEEP_MARKER = ".keep"
+
+        /** English fork: stop saving whole books when the phone has less free space than this. */
+        const val MIN_FREE_BYTES = 300L * 1024L * 1024L
     }
 
     init {
@@ -73,10 +88,56 @@ class ChapterAudioCacheManager(val cacheRoot: File) {
         return File(profileDir, "L${key.lineOrder}_$hash.wav")
     }
 
-    fun isCached(key: LineAudioKey): Boolean {
-        val f = fileFor(key)
-        return f.isFile && f.length() > 44L
+    /**
+     * English fork: the same line as made by the PC companion. A line the PC already made is used
+     * when the phone's own Qwen3 engine is selected, so a book cached at home plays anywhere
+     * whether or not the PC companion switch is still on.
+     */
+    private fun pcTwin(key: LineAudioKey): LineAudioKey? =
+        if (key.tierTag in PHONE_QWEN_TIERS) key.copy(tierTag = PC_TIER, modelVersion = PC_MODEL_VERSION) else null
+
+    private fun cachedFileFor(key: LineAudioKey): File? {
+        val own = fileFor(key)
+        if (own.isFile && own.length() > 44L) return own
+        val twin = pcTwin(key)?.let { fileFor(it) } ?: return null
+        return if (twin.isFile && twin.length() > 44L) twin else null
     }
+
+    fun isCached(key: LineAudioKey): Boolean = cachedFileFor(key) != null
+
+    // ---- English fork: whole books kept for offline listening ----
+
+    fun bookDir(bookId: String): File = File(cacheRoot, sha1Short(bookId, 12))
+
+    fun isBookKept(bookId: String): Boolean = File(bookDir(bookId), KEEP_MARKER).isFile
+
+    /** A kept book's audio is never removed by the automatic clean-up, only by the user. */
+    fun setBookKept(bookId: String, keep: Boolean) {
+        runCatching {
+            val marker = File(bookDir(bookId), KEEP_MARKER)
+            if (keep) {
+                marker.parentFile?.mkdirs()
+                if (!marker.isFile) marker.writeText("kept for offline listening\n")
+            } else {
+                marker.delete()
+            }
+        }
+    }
+
+    fun bookBytes(bookId: String): Long {
+        val dir = bookDir(bookId)
+        if (!dir.isDirectory) return 0L
+        var total = 0L
+        dir.walkTopDown().forEach { f -> if (f.isFile && f.name.endsWith(".wav")) total += f.length() }
+        return total
+    }
+
+    fun deleteBookAudio(bookId: String) {
+        runCatching { bookDir(bookId).deleteRecursively() }
+        _revision.value = _revision.value + 1
+    }
+
+    fun freeBytes(): Long = runCatching { cacheRoot.usableSpace }.getOrDefault(Long.MAX_VALUE)
 
     fun countCached(keys: List<LineAudioKey>): Int {
         var count = 0
@@ -87,8 +148,7 @@ class ChapterAudioCacheManager(val cacheRoot: File) {
     }
 
     fun readLineAudio(key: LineAudioKey): CachedLineAudio? {
-        val f = fileFor(key)
-        if (!f.isFile || f.length() <= 44L) return null
+        val f = cachedFileFor(key) ?: return null
         return runCatching {
             val now = System.currentTimeMillis()
             if (now - f.lastModified() > 60_000L) {
@@ -205,7 +265,9 @@ class ChapterAudioCacheManager(val cacheRoot: File) {
         runCatching {
             val files = ArrayList<File>()
             var total = 0L
-            cacheRoot.walkTopDown().forEach { f ->
+            // English fork: books kept for offline listening are left alone and do not count towards the limit
+            val keptDirs = cacheRoot.listFiles { d -> d.isDirectory && File(d, KEEP_MARKER).isFile }?.toSet().orEmpty()
+            cacheRoot.walkTopDown().onEnter { it !in keptDirs }.forEach { f ->
                 if (f.isFile) {
                     if (f.name.endsWith(".tmp")) {
                         f.delete()
@@ -215,11 +277,11 @@ class ChapterAudioCacheManager(val cacheRoot: File) {
                     }
                 }
             }
-            if (total <= MAX_CACHE_BYTES) return
+            if (total <= maxCacheBytes) return
             files.sortBy { it.lastModified() }
             var removed = 0
             for (f in files) {
-                if (total <= EVICT_TARGET_BYTES) break
+                if (total <= evictTargetBytes) break
                 val len = f.length()
                 if (f.delete()) {
                     total -= len

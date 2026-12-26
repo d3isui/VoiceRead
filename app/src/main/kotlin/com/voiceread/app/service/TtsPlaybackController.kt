@@ -9,7 +9,9 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.os.DeadObjectException
+import android.net.wifi.WifiManager
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -28,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,7 +66,12 @@ data class PlaybackUiState(
     val precacheBookId: String? = null,
     val precacheChapterIndex: Int = -1,
     val precacheDone: Int = 0,
-    val precacheTotal: Int = 0
+    val precacheTotal: Int = 0,
+    /** English fork: true while the whole book is being cached, chapter after chapter. */
+    val precacheWholeBook: Boolean = false,
+    /** English fork: how many of the book's chapters are finished, and how many there are. */
+    val precacheChaptersDone: Int = 0,
+    val precacheChapterCount: Int = 0
 )
 
 private sealed interface PlaybackPacket {
@@ -205,7 +213,8 @@ class TtsPlaybackController(
                 ttsProcessAlive = false,
                 isPlaying = false,
                 isSynthesizing = false,
-                isPrecaching = false
+                isPrecaching = false,
+                precacheWholeBook = false
             )
         }
     }
@@ -994,6 +1003,7 @@ class TtsPlaybackController(
 
             _state.value = _state.value.copy(
                 isPrecaching = true,
+                precacheWholeBook = false,
                 precacheBookId = bookId,
                 precacheChapterIndex = chapterIndex,
                 precacheDone = done,
@@ -1014,122 +1024,18 @@ class TtsPlaybackController(
                 return@launch
             }
 
-            var aborted = false
-            for (idx in scriptLines.indices) {
-                if (!isActive) {
-                    aborted = true
-                    break
-                }
-                val line = scriptLines[idx]
-                val nextLine = scriptLines.getOrNull(idx + 1)
-                val isParagraphEnd = nextLine == null || nextLine.paragraphIndex != line.paragraphIndex
-                val (key, assigned) = keys[idx]
-                if (audioCache.isCached(key)) continue
-
-                if (isCustomVits) {
-                    val (status, errMsg, rawLinePcm) = synthesizeCustomVitsLine(
-                        d = d,
-                        line = line,
-                        isParagraphEnd = isParagraphEnd,
-                        speed = speedSnapshot,
-                        speakerId = speakerIdForVoiceId(assigned.id),
-                        sampleRate = activeSr,
-                        isJobActive = { isActive }
-                    )
-                    if (!isActive || status == -5) {
-                        aborted = true
-                        break
-                    }
-                    if (status == 0 && rawLinePcm.isNotEmpty()) {
-                        audioCache.writeLinePcm(key, rawLinePcm, activeSr)
-                        done++
-                        _state.value = _state.value.copy(
-                            precacheDone = done,
-                            statusHint = "Caching chapter ($done/$total)…"
-                        )
-                    } else if (status == -4) {
-                        daemon = null
-                        aborted = true
-                        _state.value = _state.value.copy(statusHint = "Caching stopped: $errMsg")
-                        break
-                    }
-                    continue
-                }
-
-                val (spkPath, codesPath) = ensureVoiceEmbeddingReady(
-                    d = d,
-                    assigned = assigned,
-                    tierTag = tierTag,
-                    showHint = false
-                )
-                val maxTokens = SentenceSplitter.estimateMaxTokens(line.text)
-                val useTranscript = perfSettings.state.value.useTranscript
-                val refTextArg = if (useTranscript) assigned.refText else ""
-                val codesArg = if (useTranscript) codesPath else ""
-                val transcriptMode = refTextArg.isNotBlank() && (codesArg.isNotBlank() || tierTag == "pc")
-                val repPenalty = if (transcriptMode) 1.5f else 1.25f
-                val synthStartMs = SystemClock.elapsedRealtime()
-                val firstChunkMs = AtomicLong(-1L)
-                val chunks = ArrayList<FloatArray>(16)
-                val lineDone = CompletableDeferred<Pair<Int, String>>()
-
-                try {
-                    d.synthesizeStream(
-                        line.text,
-                        key.lang,
-                        spkPath,
-                        codesArg,
-                        refTextArg,
-                        assigned.cleanWavPath,
-                        maxTokens,
-                        repPenalty,
-                        object : ITtsStreamCallback.Stub() {
-                            override fun onPcmChunk(pcm24k: FloatArray): Boolean {
-                                if (!isActive) return false
-                                firstChunkMs.compareAndSet(-1L, SystemClock.elapsedRealtime() - synthStartMs)
-                                chunks.add(pcm24k.copyOf())
-                                return isActive
-                            }
-
-                            override fun onComplete(statusCode: Int, errorMessage: String?) {
-                                lineDone.complete(statusCode to errorMessage.orEmpty())
-                            }
-                        }
-                    )
-                } catch (_: DeadObjectException) {
-                    daemon = null
-                    lineDone.complete(-4 to "The speech engine stopped unexpectedly")
-                } catch (t: Throwable) {
-                    lineDone.complete(-3 to (t.message ?: "Caching error"))
-                }
-
-                val (status, errMsg) = lineDone.await()
-                PerfLog.addLine(
-                    label = "Cache line ${line.lineOrder + 1}",
-                    chars = line.text.length,
-                    audioSamples = totalSamples(chunks),
-                    sampleRate = activeSr,
-                    engineMs = SystemClock.elapsedRealtime() - synthStartMs,
-                    firstChunkMs = firstChunkMs.get(),
-                    status = status,
-                    transcriptMode = transcriptMode
-                )
-                if (!isActive || status == -5) {
-                    aborted = true
-                    break
-                }
-                if (status == 0 && chunks.isNotEmpty()) {
-                    audioCache.writeLinePcm(key, concatFloatArrays(chunks), activeSr)
+            val awake = CachingAwake(context)
+            awake.hold()
+            val run = try {
+                cacheChapterLines(d, activeSr, isCustomVits, tierTag, speedSnapshot, scriptLines, keys) {
                     done++
                     _state.value = _state.value.copy(
                         precacheDone = done,
                         statusHint = "Caching chapter ($done/$total)…"
                     )
-                } else if (status == -4) {
-                    aborted = true
-                    _state.value = _state.value.copy(statusHint = "Caching stopped: $errMsg")
-                    break
                 }
+            } finally {
+                awake.release()
             }
 
             if (isActive) {
@@ -1137,9 +1043,316 @@ class TtsPlaybackController(
                 _state.value = _state.value.copy(
                     isPrecaching = false,
                     precacheDone = done,
-                    statusHint = if (aborted) "Caching paused ($done/$total lines saved)" else "Chapter cached ($done/$total lines). It will play instantly."
+                    statusHint = when {
+                        run.problem.isNotBlank() -> "Caching stopped ($done/$total lines saved): ${run.problem}"
+                        run.stopped -> "Caching paused ($done/$total lines saved)"
+                        else -> "Chapter cached ($done/$total lines). It will play instantly."
+                    }
                 )
             }
+        }
+    }
+
+    /** English fork: how caching one chapter ended. [problem] is set when it gave up because of an error. */
+    private class CacheRun(val stopped: Boolean, val problem: String)
+
+    /**
+     * English fork: makes and saves every line of one chapter that is not cached yet. Shared by
+     * "Cache chapter" and "Cache whole book". Gives up after three failed lines in a row, so a PC
+     * companion that went away stops the job with a reason instead of skipping the rest of the book.
+     */
+    private suspend fun cacheChapterLines(
+        d: ITtsDaemon,
+        activeSr: Int,
+        isCustomVits: Boolean,
+        tierTag: String,
+        speedSnapshot: Float,
+        scriptLines: List<ScriptLine>,
+        keys: List<Pair<LineAudioKey, VoiceProfileEntity>>,
+        onLineCached: () -> Unit
+    ): CacheRun {
+        val job = currentCoroutineContext()[Job]
+        val stillWanted = { job?.isActive != false }
+        var failuresInARow = 0
+        for (idx in scriptLines.indices) {
+            if (!stillWanted()) return CacheRun(true, "")
+            val line = scriptLines[idx]
+            val nextLine = scriptLines.getOrNull(idx + 1)
+            val isParagraphEnd = nextLine == null || nextLine.paragraphIndex != line.paragraphIndex
+            val (key, assigned) = keys[idx]
+            if (audioCache.isCached(key)) continue
+
+            if (isCustomVits) {
+                val (status, errMsg, rawLinePcm) = synthesizeCustomVitsLine(
+                    d = d,
+                    line = line,
+                    isParagraphEnd = isParagraphEnd,
+                    speed = speedSnapshot,
+                    speakerId = speakerIdForVoiceId(assigned.id),
+                    sampleRate = activeSr,
+                    isJobActive = stillWanted
+                )
+                if (!stillWanted() || status == -5) return CacheRun(true, "")
+                if (status == 0 && rawLinePcm.isNotEmpty()) {
+                    audioCache.writeLinePcm(key, rawLinePcm, activeSr)
+                    failuresInARow = 0
+                    onLineCached()
+                } else if (status == -4) {
+                    daemon = null
+                    return CacheRun(true, errMsg)
+                } else if (status != 0 && ++failuresInARow >= 3) {
+                    return CacheRun(true, errMsg.ifBlank { "the speech engine returned no audio" })
+                }
+                continue
+            }
+
+            val (spkPath, codesPath) = ensureVoiceEmbeddingReady(
+                d = d,
+                assigned = assigned,
+                tierTag = tierTag,
+                showHint = false
+            )
+            val maxTokens = SentenceSplitter.estimateMaxTokens(line.text)
+            val useTranscript = perfSettings.state.value.useTranscript
+            val refTextArg = if (useTranscript) assigned.refText else ""
+            val codesArg = if (useTranscript) codesPath else ""
+            val transcriptMode = refTextArg.isNotBlank() && (codesArg.isNotBlank() || tierTag == "pc")
+            val repPenalty = if (transcriptMode) 1.5f else 1.25f
+            val synthStartMs = SystemClock.elapsedRealtime()
+            val firstChunkMs = AtomicLong(-1L)
+            val chunks = ArrayList<FloatArray>(16)
+            val lineDone = CompletableDeferred<Pair<Int, String>>()
+
+            try {
+                d.synthesizeStream(
+                    line.text,
+                    key.lang,
+                    spkPath,
+                    codesArg,
+                    refTextArg,
+                    assigned.cleanWavPath,
+                    maxTokens,
+                    repPenalty,
+                    object : ITtsStreamCallback.Stub() {
+                        override fun onPcmChunk(pcm24k: FloatArray): Boolean {
+                            if (!stillWanted()) return false
+                            firstChunkMs.compareAndSet(-1L, SystemClock.elapsedRealtime() - synthStartMs)
+                            chunks.add(pcm24k.copyOf())
+                            return stillWanted()
+                        }
+
+                        override fun onComplete(statusCode: Int, errorMessage: String?) {
+                            lineDone.complete(statusCode to errorMessage.orEmpty())
+                        }
+                    }
+                )
+            } catch (_: DeadObjectException) {
+                daemon = null
+                lineDone.complete(-4 to "The speech engine stopped unexpectedly")
+            } catch (t: Throwable) {
+                lineDone.complete(-3 to (t.message ?: "Caching error"))
+            }
+
+            val (status, errMsg) = lineDone.await()
+            PerfLog.addLine(
+                label = "Cache line ${line.lineOrder + 1}",
+                chars = line.text.length,
+                audioSamples = totalSamples(chunks),
+                sampleRate = activeSr,
+                engineMs = SystemClock.elapsedRealtime() - synthStartMs,
+                firstChunkMs = firstChunkMs.get(),
+                status = status,
+                transcriptMode = transcriptMode
+            )
+            if (!stillWanted() || status == -5) return CacheRun(true, "")
+            if (status == 0 && chunks.isNotEmpty()) {
+                audioCache.writeLinePcm(key, concatFloatArrays(chunks), activeSr)
+                failuresInARow = 0
+                onLineCached()
+            } else if (status == -4) {
+                return CacheRun(true, errMsg)
+            } else if (status != 0 && ++failuresInARow >= 3) {
+                return CacheRun(true, errMsg.ifBlank { "the speech engine returned no audio" })
+            }
+        }
+        return CacheRun(false, "")
+    }
+
+    /**
+     * English fork: "Cache whole book". Makes every chapter's audio now, starting at [startChapter]
+     * and wrapping round to the beginning, and keeps it on the phone for listening anywhere. Uses
+     * whichever engine is selected (the PC companion when it is on). Lines already cached are
+     * skipped, so it can be stopped and continued.
+     */
+    fun startBookPrecache(
+        bookId: String,
+        bookTitle: String,
+        chapterCount: Int,
+        startChapter: Int,
+        characters: List<BookCharacterEntity>,
+        voices: List<VoiceProfileEntity>,
+        loadChapterLines: suspend (chapterIndex: Int) -> List<ScriptLine>
+    ) {
+        if (chapterCount <= 0) return
+        if (!modelManager.isTtsCoreReady()) {
+            _state.value = _state.value.copy(statusHint = "Download a speech engine on the Models tab first.")
+            return
+        }
+        val engineId = modelManager.resolveEffectiveTtsEngineId()
+        val isCustomVits = engineId == ModelDownloadManager.PACK_TTS_CUSTOM_VITS
+        val voiceMap = voices.associateBy { it.id }
+        val charMap = characters.associateBy { it.characterId }
+        val fallbackVoice = if (isCustomVits) {
+            builtinCustomVoice
+        } else {
+            voices.firstOrNull { it.cleanWavPath.isNotBlank() && File(it.cleanWavPath).isFile }
+        }
+        if (fallbackVoice == null) {
+            _state.value = _state.value.copy(statusHint = "Add a voice on the Voices tab first.")
+            return
+        }
+
+        stopPlaybackInternal(stopFgs = false)
+        cancelPrecacheInternal(stopFgs = false)
+
+        val tierTag = modelManager.activeTtsTierTag()
+        val modelVersion = modelManager.activeModelVersionTag()
+        val speedSnapshot = if (isCustomVits) _state.value.playbackSpeed else 1.0f
+        val speedBucket = ChapterAudioCacheManager.formatSpeedBucket(speedSnapshot)
+        val langOverride = _state.value.languageOverride
+        val first = startChapter.coerceIn(0, chapterCount - 1)
+        val order = (first until chapterCount) + (0 until first)
+
+        startPlaybackFgs("Caching book · $bookTitle")
+
+        precacheJob = scope.launch {
+            audioCache.setBookKept(bookId, true)
+            _state.value = _state.value.copy(
+                isPrecaching = true,
+                precacheWholeBook = true,
+                precacheBookId = bookId,
+                precacheChapterIndex = first,
+                precacheDone = 0,
+                precacheTotal = 0,
+                precacheChaptersDone = 0,
+                precacheChapterCount = chapterCount,
+                statusHint = "Caching book…"
+            )
+
+            var daemonForBook: ITtsDaemon? = null
+            var activeSr = DEFAULT_SAMPLE_RATE
+            var chaptersDone = 0
+            var linesMissed = 0
+            var ending = ""          // why it stopped early, when it did
+            var cancelled = false
+            val awake = CachingAwake(context)
+            try {
+                for (chapterIndex in order) {
+                    if (!isActive) { cancelled = true; break }
+                    val lines = loadChapterLines(chapterIndex)
+                    val keys = lines.map { line ->
+                        val assigned = resolveVoiceForLine(isCustomVits, charMap[line.characterId], voiceMap, fallbackVoice)
+                            ?: fallbackVoice
+                        buildLineKey(bookId, chapterIndex, tierTag, modelVersion, speedBucket, assigned.id, line, langOverride) to assigned
+                    }
+                    val total = lines.size
+                    var done = keys.count { (k, _) -> audioCache.isCached(k) }
+                    val progress = "chapter ${chaptersDone + 1} of $chapterCount"
+                    _state.value = _state.value.copy(
+                        precacheChapterIndex = chapterIndex,
+                        precacheDone = done,
+                        precacheTotal = total,
+                        precacheChaptersDone = chaptersDone,
+                        statusHint = "Caching book: $progress ($done/$total)…"
+                    )
+                    if (done < total) {
+                        if (audioCache.freeBytes() < ChapterAudioCacheManager.MIN_FREE_BYTES) {
+                            ending = "the phone is almost out of storage"
+                            break
+                        }
+                        // the engine is started on the first chapter that needs it, so a book that is
+                        // already fully cached finishes without the PC or the engine
+                        if (daemonForBook == null) {
+                            val bound = ensureDaemonBound()
+                            if (bound == null) {
+                                ending = "can't connect to the speech engine"
+                                break
+                            }
+                            val (ok, errHint, loadedSr) = loadActiveEngineOnDaemon(bound)
+                            if (!ok) {
+                                ending = errHint
+                                break
+                            }
+                            activeSr = loadedSr
+                            daemonForBook = bound
+                        }
+                        val d = daemonForBook ?: break
+                        awake.hold()
+                        val run = cacheChapterLines(d, activeSr, isCustomVits, tierTag, speedSnapshot, lines, keys) {
+                            done++
+                            _state.value = _state.value.copy(
+                                precacheDone = done,
+                                statusHint = "Caching book: $progress ($done/$total)…"
+                            )
+                        }
+                        if (run.problem.isNotBlank()) {
+                            ending = run.problem
+                            break
+                        }
+                        if (run.stopped || !isActive) { cancelled = true; break }
+                        linesMissed += total - done
+                    }
+                    chaptersDone++
+                }
+            } finally {
+                awake.release()
+            }
+
+            if (isActive && !cancelled) {
+                stopPlaybackFgs()
+                val finished = chaptersDone >= chapterCount
+                _state.value = _state.value.copy(
+                    isPrecaching = false,
+                    precacheWholeBook = false,
+                    precacheChaptersDone = chaptersDone,
+                    statusHint = when {
+                        ending.isNotBlank() -> "Book caching stopped after $chaptersDone of $chapterCount chapters: $ending"
+                        finished && linesMissed > 0 -> "Book cached, except $linesMissed lines that produced no audio."
+                        else -> "Whole book cached. It will play anywhere."
+                    }
+                )
+            }
+        }
+    }
+
+    /**
+     * English fork: keeps the processor and Wi-Fi awake while audio is being cached with the screen
+     * off. Nothing is playing during caching, so without this the phone can go to sleep part way.
+     * Each caching job has its own, so a job that is ending cannot release the next job's.
+     */
+    private class CachingAwake(context: Context) {
+        private val wake: PowerManager.WakeLock? = runCatching {
+            (context.applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceRead:caching")
+                .apply { setReferenceCounted(false) }
+        }.getOrNull()
+
+        @Suppress("DEPRECATION")
+        private val wifi: WifiManager.WifiLock? = runCatching {
+            (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "VoiceRead:caching")
+                .apply { setReferenceCounted(false) }
+        }.getOrNull()
+
+        /** Safe to call again for each chapter: it restarts the two-hour limit. */
+        fun hold() {
+            runCatching { wake?.acquire(2L * 60L * 60L * 1000L) }
+            runCatching { wifi?.acquire() }
+        }
+
+        fun release() {
+            runCatching { if (wake?.isHeld == true) wake.release() }
+            runCatching { if (wifi?.isHeld == true) wifi.release() }
         }
     }
 
@@ -1249,6 +1462,7 @@ class TtsPlaybackController(
             if (stopFgs) stopPlaybackFgs()
             _state.value = _state.value.copy(
                 isPrecaching = false,
+                precacheWholeBook = false,
                 statusHint = "Caching stopped (finished lines kept)"
             )
         }
