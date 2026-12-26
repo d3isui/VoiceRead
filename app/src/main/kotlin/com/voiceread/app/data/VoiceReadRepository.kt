@@ -343,19 +343,26 @@ class VoiceReadRepository(
         val chars = db.bookDao().getCharacters(bookId).map { it.toDomain() }
         var answered = 0
         var stopped = false
+        val soFar = ArrayList<List<DirectorLabel>>() // the chapters read so far, in order
         for ((i, ch) in chapters.withIndex()) {
             if (shouldStop()) { stopped = true; break }
             onProgress(i + 1, chapters.size)
             val paragraphs = readChapterParagraphs(book, ch)
             // the director labels the lines of the many-voices script; a one-voice script has no dialogue lines
             val script = FastCastScanner.parseChapterScript(paragraphs, chars, FastCastScanner.MAX_TOP_NAMED)
-            val known = directorStore.load(bookId, ch.chapterIndex)
-            if (!redo && known != null && known.scriptKey == PcDirector.scriptKey(script) && known.answered >= known.asked) continue
-            val direction = PcDirector.directChapter(script, chars, shouldStop) { request ->
+            val kept = directorStore.load(bookId, ch.chapterIndex)
+            if (!redo && kept != null && kept.scriptKey == PcDirector.scriptKey(script) && kept.answered >= kept.asked) {
+                soFar.add(kept.labels)
+                continue
+            }
+            // people the director named in earlier chapters are told to it again, so it keeps one spelling for each
+            val knownNames = chars + PcDirector.castUpdate(soFar, chars).added
+            val direction = PcDirector.directChapter(script, knownNames, shouldStop) { request ->
                 client.direct(request.system, request.user, request.grammar, request.maxTokens)
             }
             if (shouldStop()) { stopped = true; break } // a chapter cut short is read again next time
             directorStore.save(bookId, ch.chapterIndex, direction)
+            soFar.add(direction.labels)
             answered += direction.answered
         }
 

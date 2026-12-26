@@ -260,6 +260,22 @@ class PcDirectorTest {
     }
 
     @Test
+    fun `someone the director named in one chapter is on the list it is given for the next`() {
+        val scene = DirectorScenes.scenes[1] // the scanner finds none of its three speakers
+        val cast = castOf(scene)
+        val first = PcDirector.directChapter(scriptOf(scene, cast), cast, ask = oracle(scene.speakers, genders = scene.genders))
+        val known = cast + PcDirector.castUpdate(listOf(first.labels), cast).added
+        assertEquals(setOf("Halloran", "Tess", "Bram"), known.map { it.canonicalName }.toSet() intersect setOf("Halloran", "Tess", "Bram"))
+
+        val seen = ArrayList<PcDirector.Request>()
+        PcDirector.directChapter(scriptOf(scene, cast), known, ask = oracle(scene.speakers, seen, scene.genders))
+        val listed = seen.single().user.substringBefore("PASSAGE\n")
+        assertTrue(listed.contains("- Halloran, male"))
+        assertTrue(listed.contains("- Tess, female"))
+        assertTrue(listed.contains("- Bram, male"))
+    }
+
+    @Test
     fun `a full cast takes no more characters`() {
         val cast = listOf(narrator) + (1..30).map { named("c$it", it, "Person$it", VoiceGender.MALE) }
         val labels = (0 until 9).map { label(it, "x", "Newcomer", VoiceGender.FEMALE) }
