@@ -65,9 +65,25 @@ object PcDirector {
         val utterances: List<Utterance>
     )
 
-    const val SYSTEM_PROMPT =
-        "You work out who is speaking in fiction. You are given a passage in which each quoted line is marked with a " +
-            "number like [[3]]. For every marked line you name the character who says it. You answer in JSON only."
+    /** The standing instructions, with one worked example of the things a "said Anna" scanner gets wrong. */
+    val SYSTEM_PROMPT: String =
+        "You work out who is speaking in fiction. You are given a passage in which each quoted line is marked with a number like [[3]]. " +
+            "First you list the people in the passage, then you name who says each marked line. You answer in JSON only.\n\n" +
+            "How to tell who is speaking:\n" +
+            "- \"said X\", \"X asked\" and the like, next to a line, name its speaker.\n" +
+            "- An action in the same paragraph as a line is usually done by its speaker.\n" +
+            "- A name inside the quoted words is the person being spoken TO, not the speaker.\n" +
+            "- With no other sign, two people talking take turns, each paragraph a new turn.\n" +
+            "- A speaker with no name is called by a short description such as \"the porter\".\n\n" +
+            "Example passage:\n" +
+            "Mrs. Hale was at the window when her son came in. [[1]] “Mother, the car is here,” said Peter.\n" +
+            "[[2]] “Tell him to wait.”\n" +
+            "[[3]] “He won't, you know.” Peter picked up her bag.\n" +
+            "A porter put his head round the door. [[4]] “Any more for the station, madam?”\n" +
+            "The notice on the wall said [[5]] “No Smoking”.\n" +
+            "Example answer:\n" +
+            "{\"people\":[{\"name\":\"Mrs. Hale\",\"gender\":\"f\"},{\"name\":\"Peter\",\"gender\":\"m\"},{\"name\":\"the porter\",\"gender\":\"m\"}]," +
+            "\"speakers\":[{\"n\":1,\"name\":\"Peter\"},{\"n\":2,\"name\":\"Mrs. Hale\"},{\"n\":3,\"name\":\"Peter\"},{\"n\":4,\"name\":\"the porter\"},{\"n\":5,\"name\":\"Narrator\"}]}"
 
     // ------------------------------------------------------------------ keys
 
@@ -144,21 +160,26 @@ object PcDirector {
         }
     }
 
+    internal const val MAX_PEOPLE = 10
+
     /**
-     * The answer's grammar: {"speakers":[{"n":1,"name":"...","gender":"f"},{"n":2,...}]} with exactly
-     * [count] entries, numbered in order, and no spaces or line breaks. Spelling the numbers out keeps
-     * the model on the right line, and the compact form is about half the writing of indented JSON.
+     * The answer's grammar: {"people":[{"name":"...","gender":"f"},...],"speakers":[{"n":1,"name":"..."},{"n":2,...}]}
+     * with one to [MAX_PEOPLE] people, exactly [count] speakers numbered in order, and no spaces or line
+     * breaks. Listing the people first makes the model look at who is in the scene before it assigns
+     * lines; spelling the numbers out keeps it on the right line.
      */
     internal fun grammar(count: Int): String {
         val q = "\\\"" // a quotation mark inside a grammar string: \"
         return buildString {
-            append("root ::= \"{").append(q).append("speakers").append(q).append(":[\"")
+            append("root ::= \"{").append(q).append("people").append(q).append(":[\" person (\",\" person){0,").append(MAX_PEOPLE - 1).append("} \"],")
+            append(q).append("speakers").append(q).append(":[\"")
             for (i in 1..count) {
                 append(" \"").append(if (i > 1) "," else "").append("{").append(q).append("n").append(q).append(":").append(i).append(",\" entry")
             }
             append(" \"]}\"\n")
-            append("entry ::= \"").append(q).append("name").append(q).append(":").append(q).append("\" name \"").append(q).append(",")
+            append("person ::= \"{").append(q).append("name").append(q).append(":").append(q).append("\" name \"").append(q).append(",")
             append(q).append("gender").append(q).append(":").append(q).append("\" [mfu] \"").append(q).append("}\"\n")
+            append("entry ::= \"").append(q).append("name").append(q).append(":").append(q).append("\" name \"").append(q).append("}\"\n")
             append("name ::= [^\"\\\\\\x00-\\x1F]{1,").append(MAX_NAME_CHARS).append("}\n")
         }
     }
@@ -166,64 +187,74 @@ object PcDirector {
     private fun buildRequest(cast: List<CharacterProfile>, earlier: String, passage: String, utterances: List<Utterance>): Request {
         val n = utterances.size
         val user = buildString {
-            append("KNOWN CHARACTERS (when one of them is speaking, use the name exactly as written here):\n")
+            append("NAMES ALREADY KNOWN FROM THIS BOOK (use these spellings for these people; the passage may have other speakers too):\n")
             append(castList(cast)).append("\n\n")
             if (earlier.isNotBlank()) {
                 append("EARLIER IN THIS CHAPTER (already worked out, for context only):\n").append(earlier.trim()).append("\n\n")
             }
             append("PASSAGE\n").append(passage.trim()).append("\n\n")
-            append("For each number from 1 to $n give:\n")
-            append("- \"n\": the number.\n")
-            append("- \"name\": who says that line. For a known character use that exact name. Otherwise use the speaker's name as the passage ")
-            append("gives it, or a short description such as \"the guard\" when they have no name. Use \"$NARRATOR\" when the quoted words are not ")
-            append("spoken by anyone in the scene (a title, a sign, a word being mentioned) or when the story's own narrator (\"I\") is speaking. ")
-            append("Use \"$UNKNOWN\" only when the passage gives no way to tell.\n")
-            append("- \"gender\": \"m\" or \"f\" for that speaker, or \"u\" if unknown.\n")
-            append("Lines with no \"said\" are worked out from who is being spoken to, who spoke just before, and what is said. ")
-            append("When two people talk, they usually take turns.\n")
-            append("Answer as {\"speakers\":[{\"n\":1,\"name\":\"...\",\"gender\":\"f\"},...]} on one line.")
+            append("Answer for the numbers 1 to $n.\n")
+            append("\"people\": everyone who speaks in the passage, each with \"gender\" \"m\" or \"f\" (\"u\" if the passage does not say).\n")
+            append("\"speakers\": for each number, the \"name\" of who says that line, spelled as in \"people\". ")
+            append("Use \"$NARRATOR\" when the quoted words are not spoken by anyone in the scene (a sign, a title, a word being mentioned) ")
+            append("or when the story's own narrator (\"I\") says them. Use \"$UNKNOWN\" only when there is no way to tell.")
         }
-        // room for long names and for a model that spaces its JSON out; the grammar ends the answer well before this
-        return Request(SYSTEM_PROMPT, user, grammar(n), 96 + 64 * n, utterances)
+        // room for long names; the grammar ends the answer well before this
+        return Request(SYSTEM_PROMPT, user, grammar(n), 200 + 40 * n, utterances)
     }
 
-    private val ENTRY = Regex(""""n"\s*:\s*(\d{1,3})\s*,\s*"name"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"gender"\s*:\s*"([A-Za-z]?)"""")
+    private val ENTRY = Regex(""""n"\s*:\s*(\d{1,3})\s*,\s*"name"\s*:\s*"((?:[^"\\]|\\.)*)"(?:\s*,\s*"gender"\s*:\s*"([A-Za-z]?)")?""")
+    private val PERSON = Regex("""\{\s*"name"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"gender"\s*:\s*"([A-Za-z]?)"""")
+
+    private fun genderOf(raw: String?): VoiceGender = when (raw?.lowercase()) {
+        "m" -> VoiceGender.MALE
+        "f" -> VoiceGender.FEMALE
+        else -> VoiceGender.NEUTRAL
+    }
+
+    private fun personKey(name: String): String = name.trim().lowercase().replace(Regex("""\s+"""), " ").replace(".", "")
 
     /**
-     * Reads the model's answer: number -> (name, gender). An answer that is not whole JSON (cut off
-     * part way, or wrapped in other text) still gives up every complete entry in it; anything else
-     * malformed is left out.
+     * Reads the model's answer: number -> (name, gender). A speaker's gender comes from the list of
+     * people the model gave first. An answer that is not whole JSON (cut off part way, or wrapped in
+     * other text) still gives up every complete entry in it; anything else malformed is left out.
      */
     fun parseAnswer(answer: String, count: Int): Map<Int, Pair<String, VoiceGender>> {
-        val out = LinkedHashMap<Int, Pair<String, VoiceGender>>()
-        fun take(n: Int, rawName: String, rawGender: String?) {
-            if (n !in 1..count || n in out) return
-            val gender = when (rawGender?.lowercase()) {
-                "m" -> VoiceGender.MALE
-                "f" -> VoiceGender.FEMALE
-                else -> VoiceGender.NEUTRAL
-            }
-            out[n] = cleanName(rawName) to gender
-        }
+        val people = HashMap<String, VoiceGender>()
+        val named = ArrayList<Triple<Int, String, String?>>()
         val root = try {
             MiniJson.parse(answer.trim()) as? Map<*, *>
         } catch (e: MiniJson.JsonException) {
             null
         }
         if (root != null) {
+            for (item in (root["people"] as? List<*>).orEmpty()) {
+                val map = item as? Map<*, *> ?: continue
+                people.putIfAbsent(personKey(cleanName(map["name"] as? String ?: continue)), genderOf(map["gender"] as? String))
+            }
             for (item in (root["speakers"] as? List<*>).orEmpty()) {
                 val map = item as? Map<*, *> ?: continue
-                take((map["n"] as? Double)?.toInt() ?: continue, map["name"] as? String ?: continue, map["gender"] as? String)
+                named.add(Triple((map["n"] as? Double)?.toInt() ?: continue, map["name"] as? String ?: continue, map["gender"] as? String))
             }
-            return out
-        }
-        for (m in ENTRY.findAll(answer)) {
-            val name = try {
-                MiniJson.parse("\"" + m.groupValues[2] + "\"") as? String
+        } else {
+            fun unquote(raw: String): String? = try {
+                MiniJson.parse("\"" + raw + "\"") as? String
             } catch (e: MiniJson.JsonException) {
                 null
-            } ?: continue
-            take(m.groupValues[1].toIntOrNull() ?: continue, name, m.groupValues[3])
+            }
+            for (m in PERSON.findAll(answer)) {
+                people.putIfAbsent(personKey(cleanName(unquote(m.groupValues[1]) ?: continue)), genderOf(m.groupValues[2]))
+            }
+            for (m in ENTRY.findAll(answer)) {
+                named.add(Triple(m.groupValues[1].toIntOrNull() ?: continue, unquote(m.groupValues[2]) ?: continue, m.groupValues[3].ifEmpty { null }))
+            }
+        }
+        val out = LinkedHashMap<Int, Pair<String, VoiceGender>>()
+        for ((n, rawName, rawGender) in named) {
+            if (n !in 1..count || n in out) continue
+            val name = cleanName(rawName)
+            val own = genderOf(rawGender)
+            out[n] = name to (if (own != VoiceGender.NEUTRAL) own else people[personKey(name)] ?: VoiceGender.NEUTRAL)
         }
         return out
     }

@@ -66,7 +66,9 @@ jobs:
           git clone --quiet --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp llama-src
           got="$(git -C llama-src rev-parse HEAD)"
           [ "$got" = "$LLAMA_COMMIT" ] || { echo "llama.cpp $LLAMA_TAG is at $got, expected $LLAMA_COMMIT"; exit 1; }
-          # nothing is fetched while building: no chat page, no HTTPS support
+          # Built without the chat page and without HTTPS support. The graphics-card part compiles its
+          # shaders with Google's shaderc; llama.cpp fetches that source (and Khronos glslang and
+          # SPIRV-Tools) from GitHub at commits and checksums fixed inside the commit checked above.
           cmake -S llama-src -B llama-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON \
             -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF
@@ -366,7 +368,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $got = (git -C llama-src rev-parse HEAD).Trim()
           if ($got -ne $env:LLAMA_COMMIT) { throw "llama.cpp $($env:LLAMA_TAG) is at $got, expected $($env:LLAMA_COMMIT)" }
-          # nothing is fetched while building: no chat page, no HTTPS support
+          # Built without the chat page and without HTTPS support. The graphics-card part compiles its
+          # shaders with Google's shaderc; llama.cpp fetches that source (and Khronos glslang and
+          # SPIRV-Tools) from GitHub at commits and checksums fixed inside the commit checked above.
           cmake -S llama-src -B llama-build -A x64 -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON `
             -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF
           if ($LASTEXITCODE -ne 0) { exit 1 }

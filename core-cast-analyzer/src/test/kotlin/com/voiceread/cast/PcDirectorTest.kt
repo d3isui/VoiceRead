@@ -25,16 +25,17 @@ class PcDirectorTest {
         var next = 0
         return { request ->
             seen.add(request)
-            val items = request.utterances.joinToString(",") { u ->
-                val name = truth[next++]
+            val names = request.utterances.map { truth[next++] }
+            val people = names.distinct().joinToString(",") { name ->
                 val g = when (genders[name]) {
                     VoiceGender.MALE -> "m"
                     VoiceGender.FEMALE -> "f"
                     else -> "u"
                 }
-                """{"n":${u.number},"name":${MiniJson.quote(name)},"gender":"$g"}"""
+                """{"name":${MiniJson.quote(name)},"gender":"$g"}"""
             }
-            """{"speakers":[$items]}"""
+            val items = request.utterances.mapIndexed { i, u -> """{"n":${u.number},"name":${MiniJson.quote(names[i])}}""" }.joinToString(",")
+            """{"people":[$people],"speakers":[$items]}"""
         }
     }
 
@@ -74,13 +75,15 @@ class PcDirectorTest {
         assertEquals(1, seen.size)
         val request = seen.single()
         val n = scene.speakers.size
-        assertTrue(request.user.contains("KNOWN CHARACTERS"))
+        assertTrue(request.user.contains("NAMES ALREADY KNOWN FROM THIS BOOK"))
+        assertTrue(request.system.contains("the person being spoken TO"))
         assertTrue("a character the scanner found is listed", request.user.contains("- Samuel"))
         assertTrue(request.user.contains("PASSAGE\n"))
         for (i in 1..n) assertTrue("number $i is in the passage", request.user.contains("[[$i]] “"))
         assertFalse(request.user.contains("[[${n + 1}]]"))
         assertTrue(request.user.contains("[[1]] “Doctor, you need to see this,” said Samuel, the night porter"))
         assertTrue("the answer's grammar numbers every entry", request.grammar.contains("{\\\"n\\\":$n,\" entry \"]}\""))
+        assertTrue(request.grammar.startsWith("root ::= \"{\\\"people\\\":[\" person"))
         assertFalse(request.grammar.contains("\\\"n\\\":${n + 1},"))
         assertTrue(request.maxTokens > 40 * n)
     }
@@ -108,7 +111,7 @@ class PcDirectorTest {
         for (request in seen) {
             assertTrue(request.utterances.size <= PcDirector.MAX_UTTERANCES)
             assertEquals("numbers start again at 1", 1, request.utterances.first().number)
-            assertTrue(request.user.length < PcDirector.MAX_PASSAGE_CHARS + PcDirector.CONTEXT_CHARS + 2600)
+            assertTrue(request.user.length < PcDirector.MAX_PASSAGE_CHARS + PcDirector.CONTEXT_CHARS + 1500)
         }
         assertFalse(seen.first().user.contains("EARLIER IN THIS CHAPTER"))
         val second = seen[1].user
@@ -143,9 +146,17 @@ class PcDirectorTest {
             PcDirector.parseAnswer("""Here you go: {"speakers":[{"n":1,"name":"Anna","gender":"f"}, { "n" : 2 , "name" : "Mr. \"Red\" Hale" , "gender" : "m" },{"n":3,"name":"Tob""", 3)
         )
 
-        // the grammar's own form, exactly as the model writes it
-        val compact = """{"speakers":[{"n":1,"name":"Priya","gender":"f"},{"n":2,"name":"the guard","gender":"m"},{"n":3,"name":"Unknown","gender":"u"}]}"""
-        assertEquals(listOf("Priya" to VoiceGender.FEMALE, "the guard" to VoiceGender.MALE, "" to VoiceGender.NEUTRAL), PcDirector.parseAnswer(compact, 3).values.toList())
+        // the grammar's own form, exactly as the model writes it: genders come from the list of people
+        val compact = """{"people":[{"name":"Priya","gender":"f"},{"name":"The Guard","gender":"m"}],"speakers":[{"n":1,"name":"Priya"},{"n":2,"name":"the guard"},{"n":3,"name":"Unknown"},{"n":4,"name":"Someone else"}]}"""
+        assertEquals(
+            listOf("Priya" to VoiceGender.FEMALE, "the guard" to VoiceGender.MALE, "" to VoiceGender.NEUTRAL, "Someone else" to VoiceGender.NEUTRAL),
+            PcDirector.parseAnswer(compact, 4).values.toList()
+        )
+        // ...and the same answer cut off before its end
+        assertEquals(
+            listOf("Priya" to VoiceGender.FEMALE, "the guard" to VoiceGender.MALE),
+            PcDirector.parseAnswer(compact.substringBefore(""",{"n":3"""), 4).values.toList()
+        )
         val read = PcDirector.parseAnswer(
             """ {"speakers":[{"n":1,"name":" “Anna Reyes” ","gender":"F"},{"n":1,"name":"Again","gender":"m"},{"n":2,"name":"unknown","gender":"u"},
                {"n":3,"name":"The Narrator","gender":"x"},{"n":9,"name":"Nobody","gender":"m"},{"name":"No number","gender":"m"},{"n":4,"gender":"m"}]} """, 4

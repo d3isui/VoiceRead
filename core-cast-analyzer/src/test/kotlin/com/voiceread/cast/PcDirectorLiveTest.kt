@@ -60,9 +60,12 @@ class PcDirectorLiveTest {
             val fast = DirectorScenes.score(scene, script)
             val director = DirectorScenes.score(scene, directed)
             println("    director scenes, “${scene.name}”: fast scan $fast/${scene.speakers.size}, director $director/${scene.speakers.size} in $seconds s")
+            val words = direction.labels.associate { it.lineOrder to it.speaker.ifEmpty { "(could not tell)" } }
             DirectorScenes.quotations(directed).forEachIndexed { i, line ->
                 val got = DirectorScenes.speakerOf(line)
-                if (!scene.matches(got, scene.speakers[i])) println("        director scenes, missed: “${line.text.take(48)}” is ${scene.speakers[i]}, director said $got")
+                if (!scene.matches(got, scene.speakers[i])) {
+                    println("        director scenes, missed: “${line.text.take(44)}” is ${scene.speakers[i]}, heard as $got; the director's word: ${words[line.lineOrder] ?: "(no answer)"}")
+                }
             }
             fastRight += fast
             directorRight += director
