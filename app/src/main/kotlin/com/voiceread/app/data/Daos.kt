@@ -68,6 +68,25 @@ interface BookDao {
     @Query("DELETE FROM book_chapters WHERE bookId = :bookId")
     suspend fun deleteChapters(bookId: String)
 
+    /** English fork: drops the chapters from [fromIndex] on, when an updated work has fewer than before. */
+    @Query("DELETE FROM book_chapters WHERE bookId = :bookId AND chapterIndex >= :fromIndex")
+    suspend fun deleteChaptersFrom(bookId: String, fromIndex: Int)
+
+    /** English fork: points a book at a newer copy of its file. Reading progress is not touched. */
+    @Query(
+        "UPDATE books SET title = :title, author = :author, synopsis = :synopsis, filePath = :filePath, " +
+            "totalChapters = :totalChapters, updatedAt = :now WHERE id = :bookId"
+    )
+    suspend fun updateBookFile(
+        bookId: String,
+        title: String,
+        author: String,
+        synopsis: String,
+        filePath: String,
+        totalChapters: Int,
+        now: Long = System.currentTimeMillis()
+    )
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCharacters(characters: List<BookCharacterEntity>)
 

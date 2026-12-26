@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -35,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,10 +46,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.voiceread.app.data.Ao3Sources
 import com.voiceread.app.data.BookEntity
 import com.voiceread.app.ui.components.EditorialBookCover
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
@@ -60,6 +64,8 @@ fun BookshelfScreen(
     onImportBookClick: () -> Unit,
     onImportAo3Link: (String) -> Unit = {},
     onImportPastedText: (title: String, text: String) -> Unit = { _, _ -> },
+    // English fork: "Check for new chapters". The link is null when the book's AO3 work is already known.
+    onUpdateFromAo3: (book: BookEntity, link: String?) -> Unit = { _, _ -> },
     importError: String? = null,
     onDismissImportError: () -> Unit = {},
     onOpenBook: (BookEntity) -> Unit,
@@ -74,6 +80,46 @@ fun BookshelfScreen(
     var pasteTitle by remember { mutableStateOf("") }
     var pasteText by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
+    // English fork: which AO3 work each book came from, and the book being asked about when it is not known
+    val context = LocalContext.current
+    val ao3Sources by remember { Ao3Sources.of(context) }.state.collectAsState()
+    var askLinkFor by remember { mutableStateOf<BookEntity?>(null) }
+    var updateLink by remember { mutableStateOf("") }
+
+    askLinkFor?.let { book ->
+        AlertDialog(
+            onDismissRequest = { askLinkFor = null },
+            title = { Text("Where is this work on AO3?") },
+            text = {
+                Column {
+                    Text(
+                        "Paste the link to “${book.title}” once. The app remembers it and checks that work for new chapters.",
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = updateLink,
+                        onValueChange = { updateLink = it },
+                        singleLine = true,
+                        label = { Text("archiveofourown.org/works/…") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = updateLink.isNotBlank(),
+                    onClick = {
+                        val link = updateLink
+                        askLinkFor = null
+                        updateLink = ""
+                        onUpdateFromAo3(book, link)
+                    }
+                ) { Text("Check") }
+            },
+            dismissButton = { TextButton(onClick = { askLinkFor = null }) { Text("Cancel") } }
+        )
+    }
 
     if (showPasteDialog) {
         AlertDialog(
@@ -341,7 +387,19 @@ fun BookshelfScreen(
                         book = book,
                         onOpen = { onOpenBook(book) },
                         onOpenCast = { onOpenCast(book) },
-                        onDelete = { onDeleteBook(book) }
+                        onDelete = { onDeleteBook(book) },
+                        // offered for books that came from AO3 or from a saved HTML file
+                        canCheckForChapters = book.format == "EPUB" &&
+                            (ao3Sources.containsKey(book.id) || book.filePath.substringAfterLast('/').startsWith("html_")),
+                        checkEnabled = !isImporting,
+                        onCheckForChapters = {
+                            if (ao3Sources.containsKey(book.id)) {
+                                onUpdateFromAo3(book, null)
+                            } else {
+                                updateLink = ""
+                                askLinkFor = book
+                            }
+                        }
                     )
                 }
             }
@@ -354,7 +412,10 @@ private fun BookCardRow(
     book: BookEntity,
     onOpen: () -> Unit,
     onOpenCast: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    canCheckForChapters: Boolean = false,
+    checkEnabled: Boolean = true,
+    onCheckForChapters: () -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
     val progress = if (book.totalChapters > 0) {
@@ -450,6 +511,28 @@ private fun BookCardRow(
                         color = colors.textSecondary,
                         fontSize = 11.5.sp
                     )
+                }
+                if (canCheckForChapters) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceElevated,
+                        modifier = Modifier.clickable(enabled = checkEnabled, onClick = onCheckForChapters)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Refresh, null, tint = colors.textPrimary, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Check for new chapters",
+                                color = colors.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(

@@ -39,7 +39,26 @@ jobs:
       - name: Build ARM64 Release APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --no-daemon
+          # English fork: the unit tests of the two plain-Kotlin modules run first and stop the build if one fails
+          ./gradlew :core-book-engine:test :core-cast-analyzer:test :app:assembleRelease --no-daemon
+
+      # English fork: the APK must carry both native libraries (speech engine, audio compression)
+      - name: Check the tests ran and the native libraries are in the APK
+        run: |
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          total = failed = 0
+          for f in glob.glob('core-*/build/test-results/test/*.xml'):
+              r = ET.parse(f).getroot()
+              total += int(r.get('tests')); failed += int(r.get('failures')) + int(r.get('errors'))
+          print(f"unit tests: {total} run, {failed} failed")
+          sys.exit(1 if total == 0 or failed else 0)
+          PY
+          APK=app/build/outputs/apk/release/app-release.apk
+          unzip -l "$APK" | awk '$4 ~ /^lib\// { printf "%10d  %s\n", $1, $4 }'
+          for lib in libqwentts_jni.so libvoiceread_opus.so; do
+            unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib" || { echo "missing from the APK: $lib"; exit 1; }
+          done
 
       - name: Prepare versioned APK
         id: apk

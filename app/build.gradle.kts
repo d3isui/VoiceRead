@@ -15,8 +15,8 @@ android {
         applicationId = "com.voiceread.app.en"
         minSdk = 29
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.0.0-alpha6-en10"
+        versionCode = 16
+        versionName = "1.0.0-alpha6-en11"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

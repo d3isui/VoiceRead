@@ -451,10 +451,66 @@ class MainActivity : ComponentActivity() {
                 } finally {
                     downloaded.file.delete()
                 }
+                // remembered so "Check for new chapters" knows where this book came from
+                com.voiceread.app.data.Ao3Sources.of(this@MainActivity).remember(book.id, workId)
                 emitMessage("Imported “${book.title}” (${book.totalChapters} chapters) from AO3.")
             } catch (t: Throwable) {
                 val reason = t.message ?: t.javaClass.simpleName
                 com.voiceread.app.service.PerfLog.add("AO3 import of work $workId failed: $reason")
+                importErrorState.value = reason
+            } finally {
+                isImportingBookState.value = false
+                importBookStatusState.value = ""
+            }
+        }
+    }
+
+    /**
+     * English fork: "Check for new chapters". Downloads the work again (one request, on the
+     * reader's tap, same rules as an import) and updates the book in place. [link] is only needed
+     * the first time for a book that was imported before the app remembered where books came from.
+     */
+    private fun handleUpdateFromAo3(book: BookEntity, link: String?) {
+        val sources = com.voiceread.app.data.Ao3Sources.of(this)
+        val workId = if (link != null) {
+            com.voiceread.app.data.Ao3Importer.parseWorkId(link)
+        } else {
+            sources.workIdFor(book.id)
+        }
+        if (workId == null) {
+            importErrorState.value = if (link != null) {
+                com.voiceread.app.data.Ao3Importer.explainBadLink(link)
+            } else {
+                "This book has no AO3 link saved yet."
+            }
+            return
+        }
+        lifecycleScope.launch {
+            isImportingBookState.value = true
+            importBookStatusState.value = "Checking AO3 for new chapters of “${book.title}”…"
+            try {
+                // nothing may be reading or caching this book while its file is replaced
+                val playing = appInstance.playbackController.state.value
+                if (playing.bookId == book.id && (playing.isPlaying || playing.isSynthesizing)) {
+                    appInstance.playbackController.stopPlaybackOnly()
+                }
+                if (playing.isPrecaching && playing.precacheBookId == book.id) {
+                    appInstance.playbackController.cancelPrecache()
+                }
+                val downloaded = withContext(Dispatchers.IO) {
+                    com.voiceread.app.data.Ao3Importer.downloadHtml(workId, java.io.File(cacheDir, "ao3"))
+                }
+                val summary = try {
+                    val html = withContext(Dispatchers.IO) { downloaded.file.readText(Charsets.UTF_8) }
+                    appInstance.repository.updateBookFromHtml(book.id, html)
+                } finally {
+                    downloaded.file.delete()
+                }
+                sources.remember(book.id, workId)
+                emitMessage(summary.describe(book.title))
+            } catch (t: Throwable) {
+                val reason = t.message ?: t.javaClass.simpleName
+                com.voiceread.app.service.PerfLog.add("AO3 update of work $workId failed: $reason")
                 importErrorState.value = reason
             } finally {
                 isImportingBookState.value = false
@@ -805,6 +861,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onImportAo3Link = { link -> handleImportAo3Link(link) },
                             onImportPastedText = { title, text -> handleImportPastedText(title, text) },
+                            onUpdateFromAo3 = { book, link -> handleUpdateFromAo3(book, link) },
                             importError = importError,
                             onDismissImportError = { importErrorState.value = null },
                             onOpenBook = { book -> subRouteState.value = SubRoute.Reader(book.id) },
@@ -823,6 +880,7 @@ class MainActivity : ComponentActivity() {
                                         appInstance.audioCache.deleteBookAudio(book.id)
                                         com.voiceread.app.service.PronunciationStore.of(this@MainActivity).deleteBook(book.id)
                                     }
+                                    com.voiceread.app.data.Ao3Sources.of(this@MainActivity).forget(book.id)
                                     emitMessage("Removed “${book.title}” from your library")
                                 }
                             },
@@ -1044,6 +1102,7 @@ class MainActivity : ComponentActivity() {
         onImportBook: () -> Unit,
         onImportAo3Link: (String) -> Unit,
         onImportPastedText: (String, String) -> Unit,
+        onUpdateFromAo3: (BookEntity, String?) -> Unit,
         importError: String?,
         onDismissImportError: () -> Unit,
         onOpenBook: (BookEntity) -> Unit,
@@ -1116,6 +1175,7 @@ class MainActivity : ComponentActivity() {
                             onImportBookClick = onImportBook,
                             onImportAo3Link = onImportAo3Link,
                             onImportPastedText = onImportPastedText,
+                            onUpdateFromAo3 = onUpdateFromAo3,
                             importError = importError,
                             onDismissImportError = onDismissImportError,
                             onOpenBook = onOpenBook,

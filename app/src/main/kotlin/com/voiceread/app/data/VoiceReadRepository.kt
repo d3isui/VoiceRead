@@ -80,6 +80,65 @@ class VoiceReadRepository(
         }
     }
 
+    /**
+     * English fork: updates a book from a newer download of the same work (a work in progress that
+     * has gained chapters). The book keeps its identity, so the reading position, voices and
+     * pronunciation fixes stay, and so does the saved audio of every chapter that did not change:
+     * audio is filed by chapter position and by the words of each line.
+     */
+    suspend fun updateBookFromHtml(bookId: String, html: String): com.voiceread.book.BookUpdateSummary =
+        withContext(Dispatchers.IO) {
+            val book = db.bookDao().getById(bookId) ?: error("That book is no longer in your library.")
+            require(book.format == "EPUB") { "Only books imported from AO3 or an HTML file can be updated this way." }
+            val oldFile = File(book.filePath)
+            val oldRows = db.bookDao().getChapters(bookId)
+            val newFile = File(booksDir, "html_${UUID.randomUUID().toString().take(8)}.epub")
+            var switched = false
+            try {
+                com.voiceread.book.HtmlBookConverter.convertToEpub(html, newFile, book.title)
+                val indexed = EpubChapterLoader.index(newFile, book.title)
+                require(indexed.chapters.isNotEmpty()) { "The downloaded work has no chapters, so the book was left as it is." }
+                val summary = com.voiceread.book.BookUpdateSummary.compare(
+                    oldRows.size,
+                    { i ->
+                        if (oldFile.isFile) {
+                            EpubChapterLoader.readChapterParagraphs(oldFile, oldRows[i].zipEntryPath).joinToString("\n")
+                        } else ""
+                    },
+                    indexed.chapters.size,
+                    { i -> EpubChapterLoader.readChapterParagraphs(newFile, indexed.chapters[i].zipEntryPath).joinToString("\n") }
+                )
+                if (!summary.changed) {
+                    newFile.delete()
+                    return@withContext summary
+                }
+                // new chapter rows replace the old ones position by position, then any left over are dropped
+                db.bookDao().insertChapters(
+                    indexed.chapters.map { BookChapterEntity(bookId, it.index, it.title, 0L, 0L, it.zipEntryPath) }
+                )
+                db.bookDao().deleteChaptersFrom(bookId, indexed.chapters.size)
+                db.bookDao().updateBookFile(
+                    bookId = bookId,
+                    title = indexed.title,
+                    author = indexed.author,
+                    synopsis = indexed.synopsis,
+                    filePath = newFile.absolutePath,
+                    totalChapters = indexed.chapters.size
+                )
+                switched = true
+                // the reader's place only moves if the chapter it was in no longer exists
+                val latest = db.bookDao().getById(bookId)
+                if (latest != null && latest.lastChapterIndex >= indexed.chapters.size) {
+                    db.bookDao().updateProgress(bookId, indexed.chapters.size - 1, 0)
+                }
+                if (oldFile.absolutePath != newFile.absolutePath) oldFile.delete()
+                summary
+            } catch (t: Throwable) {
+                if (!switched) newFile.delete()
+                throw t
+            }
+        }
+
     suspend fun importBookFromLocalFile(file: File, fallbackTitle: String = file.nameWithoutExtension): BookEntity =
         withContext(Dispatchers.IO) {
             val bookId = "book_${UUID.randomUUID().toString().take(8)}"
