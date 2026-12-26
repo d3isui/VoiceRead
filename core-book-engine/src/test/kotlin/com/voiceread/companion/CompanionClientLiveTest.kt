@@ -11,6 +11,7 @@ import java.io.File
  *   VOICEREAD_COMPANION_ADDRESS  for example 127.0.0.1:8765
  *   VOICEREAD_COMPANION_CODE     the pairing code
  *   VOICEREAD_COMPANION_WAV      a 24 kHz speech clip to clone from
+ *   VOICEREAD_COMPANION_DESIGN   "1" when the server was started with the voice-design model (optional)
  * The companion build workflow sets them after starting the server it has just built.
  */
 class CompanionClientLiveTest {
@@ -61,5 +62,39 @@ class CompanionClientLiveTest {
         }
         assertEquals(CompanionClient.STATUS_CANCELLED, stopped)
         assertTrue(client.isReachable())
+    }
+
+    /** "Describe a voice" end to end: the PC invents a voice, and that clip then works as a cloned voice. */
+    @Test
+    fun designsAVoiceFromADescriptionAndThenClonesIt() {
+        assumeTrue(!address.isNullOrBlank() && !code.isNullOrBlank())
+        assumeTrue(System.getenv("VOICEREAD_COMPANION_DESIGN") == "1")
+        val client = CompanionClient(address!!, code!!)
+        assertTrue("models: " + client.models(), client.canDesignVoices())
+
+        val preset = VoicePresets.all.first { it.label == "Man · British" }
+        val started = System.currentTimeMillis()
+        val wav = client.designVoice(preset.description, VoicePresets.REFERENCE_TEXT)
+        val info = WavInfo.read(wav)!!
+        println("voice design: ${info.durationSec} s of audio at ${info.sampleRate} Hz in ${(System.currentTimeMillis() - started) / 1000} s")
+        assertEquals(24000, info.sampleRate)
+        assertEquals(1, info.channels)
+        assertTrue("clip is ${info.durationSec} s", info.durationSec in 5f..40f)
+
+        // the designed clip, with its known words, is an ordinary reference clip for cloning
+        val name = "vr_designed_test"
+        client.registerVoice(name, wav, VoicePresets.REFERENCE_TEXT)
+        var samples = 0L
+        val status = client.synthesize("And that is how the new voice sounds.", name, "english", 120, 1.5f) { pcm ->
+            samples += pcm.size
+            true
+        }
+        println("cloned from the designed voice: status=$status samples=$samples")
+        assertEquals(0, status)
+        assertTrue(samples > 12_000)
+
+        // an empty description is refused before anything is sent
+        val refused = runCatching { client.designVoice("  ", "Hello.") }.exceptionOrNull()
+        assertTrue(refused is CompanionClient.CompanionException)
     }
 }

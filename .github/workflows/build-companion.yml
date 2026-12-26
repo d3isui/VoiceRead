@@ -81,12 +81,41 @@ jobs:
           expect 401 "$A/v1/models"
           expect 401 -H "Authorization: Bearer WRONGCODE1" "$A/v1/models"
           expect 200 -H "$AUTH" "$A/v1/models"
+          curl -sf -H "$AUTH" "$A/v1/models" | jq -e '[.data[].id] | index("voice-design") != null' > /dev/null \
+            || { echo "FAIL: voice-design is not offered"; exit 1; }
+          echo "ok   voice-design is offered"
+
+          # discovery: a probe from this machine is answered, and the answer has no pairing code in it
+          cat > probe.py <<'PY'
+          import json, socket, sys
+          source, target, code = sys.argv[1], sys.argv[2], sys.argv[3]
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          s.bind((source, 0))
+          s.settimeout(2.5)
+          s.sendto(b"VOICEREAD-DISCOVER 1", (target, 8765))
+          try:
+              data, _ = s.recvfrom(2048)
+          except socket.timeout:
+              print("NO-ANSWER")
+              sys.exit(0)
+          found = json.loads(data)
+          assert found["service"] == "voiceread-companion" and found["port"] == 8765 and found["pairing"] is True, found
+          assert "voice-design" in found["models"], found
+          assert code.encode() not in data, "the pairing code is in the discovery answer"
+          print("ANSWER", found["name"], found["models"])
+          PY
+          out="$(python3 probe.py 127.0.0.1 127.0.0.1 "$CODE")"
+          case "$out" in ANSWER*) echo "ok   discovery: $out" ;; *) echo "FAIL: discovery gave: $out"; exit 1 ;; esac
 
           # local-network rule: a request that arrives from a public address is refused outright,
           # with or without the right pairing code
           sudo ip addr add 203.0.113.5/32 dev lo
           expect 403 --interface 203.0.113.5 -H "$AUTH" http://203.0.113.5:8765/v1/models
           expect 403 --interface 203.0.113.5 http://203.0.113.5:8765/health
+          # ...and a discovery probe from a public address gets silence
+          out="$(python3 probe.py 203.0.113.5 203.0.113.5 "$CODE")"
+          [ "$out" = "NO-ANSWER" ] || { echo "FAIL: discovery answered a public address: $out"; exit 1; }
+          echo "ok   discovery stays silent for a public address"
           sudo ip addr del 203.0.113.5/32 dev lo
 
           # register the engine's example voice, then generate speech both ways
@@ -115,6 +144,21 @@ jobs:
           [ "$pcm" -gt 24000 ] || { echo "FAIL: stream is only $pcm bytes"; exit 1; }
           echo "ok   pcm stream: $pcm bytes"
 
+          # describe a voice: the voice-design model is loaded for the request and makes a clip
+          expect 400 -H "$AUTH" -H "Content-Type: application/json" \
+            -d '{"model":"voice-design","input":"No description given.","response_format":"wav"}' "$A/v1/audio/speech"
+          start=$(date +%s.%N)
+          curl -sf -H "$AUTH" -H "Content-Type: application/json" \
+            -d '{"model":"voice-design","input":"A short hello from a brand new voice.","instructions":"An elderly man with a low, gravelly, kindly voice and a slow storytelling pace.","language":"English","response_format":"wav","seed":7}' \
+            -o designed.wav "$A/v1/audio/speech"
+          end=$(date +%s.%N)
+          [ "$(head -c 4 designed.wav)" = "RIFF" ] || { echo "FAIL: the designed voice is not a WAV file"; exit 1; }
+          dbytes=$(stat -c %s designed.wav)
+          [ "$dbytes" -gt 48000 ] || { echo "FAIL: the designed clip is only $dbytes bytes"; exit 1; }
+          awk -v b="$dbytes" -v s="$start" -v e="$end" 'BEGIN { printf "ok   described voice: %.1f s of audio, made in %.1f s including loading the model\n", (b - 44) / 48000, e - s }'
+          # the main model still answers afterwards
+          expect 200 -H "$AUTH" "$A/v1/audio/voices"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -128,8 +172,10 @@ jobs:
           export VOICEREAD_COMPANION_ADDRESS=127.0.0.1:8765
           export VOICEREAD_COMPANION_CODE="$(cat run/pairing-code.txt)"
           export VOICEREAD_COMPANION_WAV="$PWD/run/ref.wav"
+          export VOICEREAD_COMPANION_DESIGN=1
+          export VOICEREAD_COMPANION_DISCOVERY=1
           ./gradlew -p windows :core-book-engine:test :core-cast-analyzer:test --no-daemon --info \
-            | grep -E "live synthesis|tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
+            | grep -E "live synthesis|voice design|cloned from|discovery found|tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
           # the filter above hides the exit code, so ask Gradle's own report
           python3 - <<'PY'
           import glob, sys, xml.etree.ElementTree as ET
@@ -140,8 +186,9 @@ jobs:
               total += int(r.get('tests')); failed += int(r.get('failures')) + int(r.get('errors')); skipped += int(r.get('skipped'))
               if 'CompanionClientLiveTest' in f:
                   live = (int(r.get('tests')), int(r.get('failures')) + int(r.get('errors')), int(r.get('skipped')))
-          print(f"unit tests: {total} run, {failed} failed, {skipped} skipped; live client test: {live}")
-          if total == 0 or failed or live is None or live[1] or live[2]:
+          print(f"unit tests: {total} run, {failed} failed, {skipped} skipped; live client tests: {live}")
+          # nothing may be skipped here: the tests that need a real server have one
+          if total == 0 or failed or skipped or live is None or live[0] < 2:
               sys.exit(1)
           PY
 
@@ -256,6 +303,32 @@ jobs:
             if ($bytes.Length -le 48000) { throw "the WAV is only $($bytes.Length) bytes" }
             $audio = ($bytes.Length - 44) / 48000
             Write-Host ('ok   wav: {0:N1} s of audio in {1:N1} s on the runner processor (RTF {2:N2})' -f $audio, $t.TotalSeconds, ($t.TotalSeconds / $audio))
+
+            # describe a voice
+            $models = & curl.exe -sf -H $auth "$A/v1/models" | ConvertFrom-Json
+            if (-not ($models.data.id -contains 'voice-design')) { throw 'voice-design is not offered' }
+            $design = @{ model = 'voice-design'; input = 'A short hello from a brand new voice.'; instructions = 'A woman in her thirties with a warm, clear voice and a calm narration style.'; language = 'English'; response_format = 'wav'; seed = 7 } | ConvertTo-Json -Compress
+            [IO.File]::WriteAllText("$PWD\design.json", $design)
+            $t = Measure-Command { & curl.exe -sf -H $auth -H 'Content-Type: application/json' --data-binary '@design.json' -o designed.wav "$A/v1/audio/speech" }
+            if ($LASTEXITCODE -ne 0) { throw 'voice design request failed' }
+            $bytes = [IO.File]::ReadAllBytes("$PWD\designed.wav")
+            if ([Text.Encoding]::ASCII.GetString($bytes, 0, 4) -ne 'RIFF') { throw 'the designed voice is not a WAV file' }
+            if ($bytes.Length -le 48000) { throw "the designed clip is only $($bytes.Length) bytes" }
+            Write-Host ('ok   described voice: {0:N1} s of audio, made in {1:N1} s including loading the model' -f (($bytes.Length - 44) / 48000), $t.TotalSeconds)
+            Expect '200' @('-H', $auth, "$A/v1/audio/voices")
+
+            # discovery
+            $udp = New-Object System.Net.Sockets.UdpClient
+            $udp.Client.ReceiveTimeout = 4000
+            $probe = [Text.Encoding]::ASCII.GetBytes('VOICEREAD-DISCOVER 1')
+            [void]$udp.Send($probe, $probe.Length, '127.0.0.1', 8765)
+            $remote = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+            $answer = [Text.Encoding]::UTF8.GetString($udp.Receive([ref]$remote))
+            $udp.Close()
+            $found = $answer | ConvertFrom-Json
+            if ($found.service -ne 'voiceread-companion' -or $found.port -ne 8765 -or -not $found.pairing) { throw "unexpected discovery answer: $answer" }
+            if ($answer.Contains($code)) { throw 'the pairing code is in the discovery answer' }
+            Write-Host "ok   discovery: $($found.name) $($found.models -join ', ')"
           } finally {
             Get-Process tts-server -ErrorAction SilentlyContinue | Stop-Process -Force
             if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }

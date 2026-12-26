@@ -69,6 +69,43 @@ class CompanionClient(address: String, private val pairingCode: String) {
         return MODEL_ID.find(body)?.groupValues?.get(1)?.let(::unescape) ?: "unknown model"
     }
 
+    /** Every model the PC can serve: the loaded speech model first, then any it loads on request. */
+    fun models(): List<String> {
+        val body = request("/v1/models", "GET", null, 6_000, 10_000)
+        return MODEL_ID.findAll(body).map { unescape(it.groupValues[1]) }.toList()
+    }
+
+    /** True when this PC was started with the voice-design model. */
+    fun canDesignVoices(): Boolean = DESIGN_MODEL in models()
+
+    /**
+     * Asks the PC to invent a voice from [description] and speak [text] with it. Returns a 24 kHz
+     * mono WAV file, which is then used as the reference clip for an ordinary cloned voice.
+     * The PC loads the voice-design model for this one request, so it can take a minute.
+     */
+    fun designVoice(description: String, text: String, language: String = "english"): ByteArray {
+        if (description.isBlank()) throw CompanionException("Describe the voice first.")
+        val json = "{\"model\":\"$DESIGN_MODEL\"" +
+            ",\"input\":\"${escape(text.trim())}\"" +
+            ",\"instructions\":\"${escape(description.trim())}\"" +
+            ",\"language\":\"${escape(language)}\"" +
+            ",\"response_format\":\"wav\"" +
+            ",\"max_new_tokens\":${(text.length * 3).coerceIn(200, 900)}}"
+        val wav = try {
+            requestBytes("/v1/audio/speech", "POST", json, 8_000, 900_000)
+        } catch (e: CompanionException) {
+            if (e.message.orEmpty().contains("voice-design model")) {
+                throw CompanionException(
+                    "This PC companion has no voice-design model. Download the latest companion and start it again; " +
+                        "it fetches the model on first start."
+                )
+            }
+            throw e
+        }
+        if (WavInfo.read(wav) == null) throw CompanionException("The PC companion sent something that is not audio.")
+        return wav
+    }
+
     /** Uploads a 24 kHz reference clip. With [refText] the PC clones from the clip and its words. */
     fun registerVoice(name: String, wavBytes: ByteArray, refText: String) {
         val json = StringBuilder(wavBytes.size * 4 / 3 + 256)
@@ -160,7 +197,10 @@ class CompanionClient(address: String, private val pairingCode: String) {
         runCatching { activeSpeech?.disconnect() }
     }
 
-    private fun request(path: String, method: String, jsonBody: String?, connectMs: Int, readMs: Int): String {
+    private fun request(path: String, method: String, jsonBody: String?, connectMs: Int, readMs: Int): String =
+        requestBytes(path, method, jsonBody, connectMs, readMs).toString(Charsets.UTF_8)
+
+    private fun requestBytes(path: String, method: String, jsonBody: String?, connectMs: Int, readMs: Int): ByteArray {
         val conn = try {
             open(path, method, connectMs, readMs)
         } catch (e: IOException) {
@@ -176,7 +216,7 @@ class CompanionClient(address: String, private val pairingCode: String) {
             }
             val code = conn.responseCode
             if (code !in 200..299) throw failure(code, readError(conn))
-            return conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            return conn.inputStream.use { it.readBytes() }
         } catch (e: IOException) {
             throw CompanionException(unreachableMessage(e))
         } finally {
@@ -214,6 +254,9 @@ class CompanionClient(address: String, private val pairingCode: String) {
     companion object {
         const val DEFAULT_PORT = 8765
         const val STATUS_CANCELLED = -5
+
+        /** The model id that asks the PC to create a voice from a description. */
+        const val DESIGN_MODEL = "voice-design"
         private const val CHUNK_BYTES = 19_200       // 0.4 s of 24 kHz 16-bit mono
         private const val MIN_EMIT_BYTES = 4_800     // hand audio on in pieces of at least 0.1 s
 

@@ -9,7 +9,7 @@
 //
 // Endpoints:
 //   POST   /v1/audio/speech         OAI text-to-speech
-//   GET    /v1/models               single loaded model
+//   GET    /v1/models               the loaded model, then any on-demand models
 //   GET    /v1/audio/voices         model speakers plus registered cloned voices
 //   POST   /v1/audio/voices         register a cloned voice: {name, ref_text,
 //                                   wav_b64} extracts server side, {name,
@@ -17,6 +17,10 @@
 //                                   pre-extracted latents verbatim
 //   DELETE /v1/audio/voices/{name}  drop a registered voice
 //   GET    /health                  liveness probe
+//
+// With discovery enabled the listen port also answers, over UDP, the probe
+// "VOICEREAD-DISCOVER 1" from local network addresses with a JSON datagram
+// {service, version, name, port, pairing, models}.
 //
 // Audio out: response_format "pcm" streams s16le 24 kHz mono chunked as it
 // is generated (real time), "wav" returns a one-shot RIFF file. pcm is the
@@ -30,11 +34,13 @@
 #include <atomic>
 #include <cctype>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -44,6 +50,7 @@
 
 // One synthesis request parsed from the OAI JSON body.
 struct tts_request {
+    std::string model;         // OAI model id, empty or unknown selects the main model
     std::string input;         // text to speak
     std::string lang;          // language label, empty keeps the server default
     std::string voice;         // OAI voice, mapped to a speaker by the adapter
@@ -86,6 +93,9 @@ using tts_sink = std::function<bool(const float * samples, int n_samples)>;
 // Adapter implemented by each project tool.
 struct tts_backend {
     std::string              model_id;  // reported by GET /v1/models
+    // Further model ids the adapter can serve on request (loaded on demand),
+    // listed after model_id by GET /v1/models. A request picks one with "model".
+    std::vector<std::string> extra_model_ids;
     std::vector<std::string> voices;    // reported by GET /v1/audio/voices, may be empty
     // Run synthesis. When the request streams, the adapter routes the ABI
     // on_chunk to sink ; otherwise it pushes the whole buffer once. Returns
@@ -112,6 +122,13 @@ struct server_config {
     // ranges (10/8, 172.16/12, 192.168/16, fc00::/7) and link-local
     // (169.254/16, fe80::/10), so the server only ever answers the local network.
     bool lan_only = false;
+    // Answer discovery probes: a UDP datagram "VOICEREAD-DISCOVER 1" sent to
+    // the listen port (usually as a broadcast) gets a small JSON reply naming
+    // this server, so a phone can find it without the address being typed.
+    // Only probes from local network addresses are answered, and the reply
+    // never contains the pairing code.
+    bool        discovery = false;
+    std::string name;  // name given in the discovery reply, the host name when empty
 };
 
 // True for loopback, private and link-local addresses, in the textual form
@@ -167,6 +184,122 @@ static bool tts_const_time_eq(const std::string & x, const std::string & y) {
         diff |= (unsigned char) (x[i] ^ y[i]);
     }
     return diff == 0;
+}
+
+// Discovery responder. Runs on its own thread next to the HTTP server and
+// stops when *stop is set (checked once a second). A bind failure only
+// disables discovery: the server itself is unaffected.
+static const char * const TTS_DISCOVERY_PROBE = "VOICEREAD-DISCOVER 1";
+
+static std::string tts_discovery_reply(const server_config & cfg, const tts_backend & be) {
+    std::string name = cfg.name;
+    if (name.empty()) {
+        char host[256] = { 0 };
+        if (gethostname(host, sizeof(host) - 1) == 0) {
+            name = host;
+        }
+    }
+    if (name.empty()) {
+        name = "PC";
+    }
+    yyjson_mut_doc * doc  = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val * root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_str(doc, root, "service", "voiceread-companion");
+    yyjson_mut_obj_add_int(doc, root, "version", 1);
+    yyjson_mut_obj_add_val(doc, root, "name", yyjson_mut_strcpy(doc, name.c_str()));
+    yyjson_mut_obj_add_int(doc, root, "port", cfg.port);
+    yyjson_mut_obj_add_bool(doc, root, "pairing", !cfg.api_key.empty());
+    yyjson_mut_val * models = yyjson_mut_arr(doc);
+    yyjson_mut_arr_add_val(models, yyjson_mut_strcpy(doc, be.model_id.c_str()));
+    for (const std::string & id : be.extra_model_ids) {
+        yyjson_mut_arr_add_val(models, yyjson_mut_strcpy(doc, id.c_str()));
+    }
+    yyjson_mut_obj_add_val(doc, root, "models", models);
+    char *      json = yyjson_mut_write(doc, 0, NULL);
+    std::string out  = json ? json : "{}";
+    if (json) {
+        free(json);
+    }
+    yyjson_mut_doc_free(doc);
+    return out;
+}
+
+static void tts_discovery_loop(const server_config cfg, const std::string reply, std::atomic<bool> * stop) {
+    socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock == INVALID_SOCKET) {
+        qt_log(QT_LOG_WARN, "[Server] discovery off: cannot create a UDP socket");
+        return;
+    }
+    auto close_sock = [&sock]() {
+#ifdef _WIN32
+        closesocket(sock);
+#else
+        close(sock);
+#endif
+    };
+#ifdef _WIN32
+    DWORD timeout_ms = 1000;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char *) &timeout_ms, sizeof(timeout_ms));
+#else
+    struct timeval tv;
+    tv.tv_sec  = 1;
+    tv.tv_usec = 0;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+    struct sockaddr_in addr;
+    std::memset(&addr, 0, sizeof(addr));
+    addr.sin_family      = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port        = htons((uint16_t) cfg.port);
+    if (bind(sock, (struct sockaddr *) &addr, sizeof(addr)) != 0) {
+        qt_log(QT_LOG_WARN, "[Server] discovery off: UDP port %d is in use", cfg.port);
+        close_sock();
+        return;
+    }
+    qt_log(QT_LOG_INFO, "[Server] discovery on (UDP port %d, local network only)", cfg.port);
+
+    const size_t probe_len = std::strlen(TTS_DISCOVERY_PROBE);
+    // At most this many replies a second, whoever asks: a reply is small and
+    // only goes to a local address, this just keeps a noisy device cheap.
+    const int max_per_sec = 20;
+    int       sent        = 0;
+    auto      window      = std::chrono::steady_clock::now();
+    char      buf[128];
+    while (!stop->load(std::memory_order_acquire)) {
+        struct sockaddr_in from;
+        std::memset(&from, 0, sizeof(from));
+#ifdef _WIN32
+        int from_len = sizeof(from);
+#else
+        socklen_t from_len = sizeof(from);
+#endif
+        int n = (int) recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *) &from, &from_len);
+        if (n < 0) {
+            // usually the one second timeout; the short pause keeps a socket
+            // that keeps failing from spinning the thread
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+        if (n < (int) probe_len || std::memcmp(buf, TTS_DISCOVERY_PROBE, probe_len) != 0) {
+            continue;  // something that is not a probe
+        }
+        char ip[INET_ADDRSTRLEN] = { 0 };
+        if (!inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip)) || !tts_addr_is_local(ip)) {
+            continue;
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (now - window >= std::chrono::seconds(1)) {
+            window = now;
+            sent   = 0;
+        }
+        if (sent >= max_per_sec) {
+            continue;
+        }
+        sent++;
+        sendto(sock, reply.data(), (int) reply.size(), 0, (struct sockaddr *) &from, from_len);
+    }
+    close_sock();
 }
 
 // Concurrency lives behind the ABI: qt_synthesize is thread safe and
@@ -248,6 +381,9 @@ static bool tts_parse_request(const std::string & body, tts_request & req, std::
         return false;
     }
     req.input = yyjson_get_str(input);
+
+    yyjson_val * model = yyjson_obj_get(root, "model");
+    req.model          = yyjson_is_str(model) ? yyjson_get_str(model) : "";
 
     yyjson_val * voice = yyjson_obj_get(root, "voice");
     req.voice          = yyjson_is_str(voice) ? tts_voice_name(yyjson_get_str(voice)) : "";
@@ -602,6 +738,13 @@ static void tts_handle_models(const tts_backend & be, const httplib::Request &, 
     yyjson_mut_obj_add_str(doc, one, "object", "model");
     yyjson_mut_obj_add_str(doc, one, "owned_by", "local");
     yyjson_mut_arr_add_val(data, one);
+    for (const std::string & id : be.extra_model_ids) {
+        yyjson_mut_val * extra = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_val(doc, extra, "id", yyjson_mut_strcpy(doc, id.c_str()));
+        yyjson_mut_obj_add_str(doc, extra, "object", "model");
+        yyjson_mut_obj_add_str(doc, extra, "owned_by", "local");
+        yyjson_mut_arr_add_val(data, extra);
+    }
     yyjson_mut_obj_add_val(doc, root, "data", data);
     char * json = yyjson_mut_write(doc, 0, NULL);
     res.set_content(json ? json : "{}", "application/json");
@@ -732,7 +875,18 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
     if (cfg.api_key.empty() && !tts_addr_is_local(cfg.host)) {
         qt_log(QT_LOG_WARN, "[Server] listening beyond this machine without --api-key: anyone who can reach it can use it");
     }
-    if (!svr.listen(cfg.host.c_str(), cfg.port)) {
+    // Discovery only makes sense for a server other devices can reach.
+    std::atomic<bool> discovery_stop{ false };
+    std::thread       discovery_thread;
+    if (cfg.discovery) {
+        discovery_thread = std::thread(tts_discovery_loop, cfg, tts_discovery_reply(cfg, be), &discovery_stop);
+    }
+    const bool listened = svr.listen(cfg.host.c_str(), cfg.port);
+    discovery_stop.store(true, std::memory_order_release);
+    if (discovery_thread.joinable()) {
+        discovery_thread.join();
+    }
+    if (!listened) {
         qt_log(QT_LOG_ERROR, "[Server] FATAL: cannot bind %s:%d", cfg.host.c_str(), cfg.port);
         return 1;
     }

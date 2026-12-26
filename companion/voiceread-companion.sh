@@ -8,6 +8,11 @@
 #   VOICEREAD_MODEL   1.7b (better voice) or 0.6b (lighter)   (default 1.7b)
 #   VOICEREAD_QUANT   Q8_0 (better) or Q4_K_M (smaller)       (default Q8_0)
 #   VOICEREAD_DEVICE  Vulkan0, CPU, ...                       (default: best available)
+#   VOICEREAD_DESIGN  0 turns "Describe a voice" off and skips its 2 GB model   (default 1)
+#   VOICEREAD_DESIGN_DEVICE  where a described voice is made   (default CPU; e.g. Vulkan0 if the
+#                            graphics card has room for a second model)
+#   VOICEREAD_NAME    name phones see when they search for PCs (default: this computer's name)
+#   VOICEREAD_DISCOVERY  0 stops answering phones that search the local network   (default 1)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -15,15 +20,23 @@ PORT="${VOICEREAD_PORT:-8765}"
 MODEL_SIZE="${VOICEREAD_MODEL:-1.7b}"
 QUANT="${VOICEREAD_QUANT:-Q8_0}"
 DEVICE="${VOICEREAD_DEVICE:-}"
+DESIGN="${VOICEREAD_DESIGN:-1}"
+DESIGN_DEVICE="${VOICEREAD_DESIGN_DEVICE:-CPU}"
+PC_NAME="${VOICEREAD_NAME:-}"
+DISCOVERY="${VOICEREAD_DISCOVERY:-1}"
 
 TALKER="qwen-talker-${MODEL_SIZE}-base-${QUANT}.gguf"
 CODEC="qwen-tokenizer-12hz-Q8_0.gguf"
+# "Describe a voice" uses a separate model, which only exists in the 1.7b size.
+DESIGN_TALKER="qwen-talker-1.7b-voicedesign-${QUANT}.gguf"
 BASE_URL="https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main"
 
 command -v curl >/dev/null || { echo "curl is needed to download the model. Install it and run this again." >&2; exit 1; }
 
 mkdir -p models
-for f in "$TALKER" "$CODEC"; do
+files=("$TALKER" "$CODEC")
+[ "$DESIGN" != "0" ] && files+=("$DESIGN_TALKER")
+for f in "${files[@]}"; do
     if [ ! -s "models/$f" ]; then
         echo "Downloading $f (one time)..."
         curl -L --fail --retry 3 -C - -o "models/$f.part" "$BASE_URL/$f"
@@ -54,6 +67,7 @@ cat <<BANNER
       Address       $LAN_IP:$PORT
       Pairing code  $CODE
 
+  Describe a voice: $([ "$DESIGN" != "0" ] && echo "on" || echo "off")    Found by phones searching this network: $([ "$DISCOVERY" != "0" ] && echo "yes" || echo "no")
   Only devices on your local network are answered. Press Ctrl+C to stop.
 
 BANNER
@@ -62,4 +76,7 @@ export TTS_API_KEY="$CODE"
 export LD_LIBRARY_PATH="$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 args=(--model "models/$TALKER" --codec "models/$CODEC" --host 0.0.0.0 --port "$PORT" --lan-only --lang auto --alias "$TALKER")
 [ -n "$DEVICE" ] && args+=(--device "$DEVICE")
+[ "$DESIGN" != "0" ] && args+=(--design-model "models/$DESIGN_TALKER" --design-device "$DESIGN_DEVICE")
+[ "$DISCOVERY" != "0" ] && args+=(--discovery)
+[ -n "$PC_NAME" ] && args+=(--name "$PC_NAME")
 exec ./tts-server "${args[@]}"

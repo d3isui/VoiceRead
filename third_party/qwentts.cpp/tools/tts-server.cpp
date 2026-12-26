@@ -39,6 +39,71 @@ struct voice_entry {
 static std::mutex                                   g_voices_mutex;
 static std::unordered_map<std::string, voice_entry> g_voices;
 
+// Model id a request sends to create a voice from a text description. It is
+// served by the voice_design talker given with --design-model, which is loaded
+// for the one request and released again so it costs no memory in between.
+static const char * const DESIGN_MODEL_ID = "voice-design";
+static std::mutex         g_design_mutex;
+
+// Sampling overrides ride straight into the ABI, each field driving its own
+// stack. A temperature of zero selects greedy decoding on that stack.
+static void apply_sampling(const tts_request & req, struct qt_tts_params & p) {
+    p.seed = req.seed;
+    if (req.max_new_tokens != -1) {
+        p.max_new_tokens = req.max_new_tokens;
+    }
+    if (req.top_k != -1) {
+        p.top_k = req.top_k;
+    }
+    if (!std::isnan(req.temperature)) {
+        p.temperature = req.temperature;
+    }
+    if (!std::isnan(req.top_p)) {
+        p.top_p = req.top_p;
+    }
+    if (req.subtalker_top_k != -1) {
+        p.subtalker_top_k = req.subtalker_top_k;
+    }
+    if (!std::isnan(req.subtalker_temperature)) {
+        p.subtalker_temperature = req.subtalker_temperature;
+    }
+    if (!std::isnan(req.subtalker_top_p)) {
+        p.subtalker_top_p = req.subtalker_top_p;
+    }
+    if (!std::isnan(req.repetition_penalty)) {
+        p.repetition_penalty = req.repetition_penalty;
+    }
+}
+
+// Run one synthesis on q and push the audio to sink: streamed frame by frame
+// for pcm, in one piece for wav.
+static int run_synthesis(struct qt_context *    q,
+                         struct qt_tts_params & p,
+                         const tts_request &    req,
+                         const tts_sink &       sink,
+                         std::string &          err) {
+    // Trampoline : the C ABI on_chunk forwards to the C++ sink.
+    const tts_sink * sink_ptr = &sink;
+    if (req.format == "pcm") {
+        p.on_chunk = [](const float * s, int ns, void * u) -> bool {
+            return (*static_cast<const tts_sink *>(u))(s, ns);
+        };
+        p.on_chunk_user_data = (void *) sink_ptr;
+    }
+
+    struct qt_audio out = {};
+    enum qt_status  rc  = qt_synthesize(q, &p, &out);
+    if (rc == QT_STATUS_OK && p.on_chunk == NULL && out.n_samples > 0) {
+        sink(out.samples, out.n_samples);
+    }
+    qt_audio_free(&out);
+    if (rc != QT_STATUS_OK) {
+        err = qt_last_error();
+        return (int) rc;
+    }
+    return 0;
+}
+
 static void print_usage(const char * prog) {
     fprintf(stderr, "qwentts.cpp %s\n\n", QWEN_VERSION);
     fprintf(stderr,
@@ -50,11 +115,19 @@ static void print_usage(const char * prog) {
             "  --device <name>         Compute device: CUDA0, Vulkan0, MTL0, CPU...\n"
             "                          (default: best available)\n"
             "  --alias <name>          Report this model id instead of the GGUF file name\n"
+            "  --design-model <gguf>   Voice-design talker (qwen-talker-*-voicedesign-*.gguf). Requests with\n"
+            "                          \"model\": \"voice-design\" and \"instructions\" describing a voice\n"
+            "                          load it for that request only\n"
+            "  --design-device <name>  Compute device for the voice-design talker (default: CPU, so it never\n"
+            "                          competes with the main model for graphics memory)\n"
             "  --host <ip>             Listen address (default: 127.0.0.1)\n"
             "  --port <n>              Listen port (default: 8080)\n"
             "  --api-key <key>         Require \"Authorization: Bearer <key>\" on every route but /health\n"
             "                          (the TTS_API_KEY environment variable is used when this is absent)\n"
             "  --lan-only              Refuse clients outside loopback, private and link-local addresses\n"
+            "  --discovery             Answer \"VOICEREAD-DISCOVER 1\" UDP probes from the local network on the\n"
+            "                          listen port, so phones can find this server\n"
+            "  --name <label>          Name given to phones that find this server (default: the host name)\n"
             "  --lang <name>           Language label when a request omits one (default: auto)\n"
             "  --max-batch <n>         Concurrent requests batched on the GPU (default: 1)\n"
             "  --no-fa                 Disable flash attention\n"
@@ -74,6 +147,8 @@ int main(int argc, char ** argv) {
     const char *  talker_path = NULL;
     const char *  codec_path  = NULL;
     const char *  device      = NULL;
+    const char *  design_path   = NULL;
+    const char *  design_device = "CPU";
     std::string   model_alias;
     std::string   lang = "auto";
     server_config cfg;
@@ -94,6 +169,10 @@ int main(int argc, char ** argv) {
             device = argv[++i];
         } else if (!std::strcmp(arg, "--alias") && i + 1 < argc) {
             model_alias = argv[++i];
+        } else if (!std::strcmp(arg, "--design-model") && i + 1 < argc) {
+            design_path = argv[++i];
+        } else if (!std::strcmp(arg, "--design-device") && i + 1 < argc) {
+            design_device = argv[++i];
         } else if (!std::strcmp(arg, "--host") && i + 1 < argc) {
             cfg.host = argv[++i];
         } else if (!std::strcmp(arg, "--port") && i + 1 < argc) {
@@ -102,6 +181,10 @@ int main(int argc, char ** argv) {
             cfg.api_key = argv[++i];
         } else if (!std::strcmp(arg, "--lan-only")) {
             cfg.lan_only = true;
+        } else if (!std::strcmp(arg, "--discovery")) {
+            cfg.discovery = true;
+        } else if (!std::strcmp(arg, "--name") && i + 1 < argc) {
+            cfg.name = argv[++i];
         } else if (!std::strcmp(arg, "--lang") && i + 1 < argc) {
             lang = argv[++i];
         } else if (!std::strcmp(arg, "--no-fa")) {
@@ -132,6 +215,18 @@ int main(int argc, char ** argv) {
         print_usage(argv[0]);
         return 1;
     }
+    if (design_path && !backend_check_device(design_device)) {
+        print_usage(argv[0]);
+        return 1;
+    }
+    if (design_path) {
+        FILE * probe = fopen(design_path, "rb");
+        if (!probe) {
+            fprintf(stderr, "[Server] FATAL: cannot open the voice-design model %s\n", design_path);
+            return 1;
+        }
+        fclose(probe);
+    }
 
     struct qt_init_params iparams;
     qt_init_default_params(&iparams);
@@ -151,6 +246,53 @@ int main(int argc, char ** argv) {
 
     tts_backend be;
     be.model_id = model_alias.empty() ? basename_of(talker_path) : model_alias;
+    if (design_path) {
+        be.extra_model_ids.push_back(DESIGN_MODEL_ID);
+        fprintf(stderr, "[Server] voice design available on request (%s, device %s)\n", basename_of(design_path).c_str(),
+                design_device);
+    }
+
+    // Voice design: "model": "voice-design" plus "instructions" describing the
+    // voice. The voice_design talker is a second, independent context that
+    // exists only for the duration of the request; requests are served one at
+    // a time. The main model keeps serving in the meantime.
+    struct qt_init_params design_params = iparams;
+    design_params.talker_path           = design_path;
+    design_params.device                = design_device;
+    design_params.max_batch             = 1;
+    auto design_synthesize = [design_params, design_path, &lang](const tts_request & req, const tts_sink & sink,
+                                                                 std::string & err) -> int {
+        if (!design_path) {
+            err = "this server has no voice-design model (start it with --design-model)";
+            return (int) QT_STATUS_MODE_INVALID;
+        }
+        if (req.instructions.empty()) {
+            err = "'instructions' must describe the voice to create";
+            return (int) QT_STATUS_INVALID_PARAMS;
+        }
+        std::lock_guard<std::mutex> lock(g_design_mutex);
+        struct qt_context *         dq = qt_init(&design_params);
+        if (!dq) {
+            err = std::string("cannot load the voice-design model: ") + qt_last_error();
+            return (int) QT_STATUS_GENERATE_FAILED;
+        }
+        const std::string mt = qt_model_type(dq);
+        if (mt != "voice_design") {
+            qt_free(dq);
+            err = "--design-model is not a voice_design talker (it is: " + mt + ")";
+            return (int) QT_STATUS_MODE_INVALID;
+        }
+        struct qt_tts_params p;
+        qt_tts_default_params(&p);
+        p.text     = req.input.c_str();
+        p.lang     = req.lang.empty() ? lang.c_str() : req.lang.c_str();
+        p.instruct = req.instructions.c_str();
+        apply_sampling(req, p);
+        int rc = run_synthesis(dq, p, req, sink, err);
+        qt_free(dq);
+        fprintf(stderr, "[Server] voice design request finished (status %d)\n", rc);
+        return rc;
+    };
     int n       = qt_n_speakers(q);
     for (int i = 0; i < n; i++) {
         be.voices.push_back(qt_speaker_name(q, i));
@@ -247,7 +389,11 @@ int main(int argc, char ** argv) {
     // the same name and injects the pre-extracted reference latents. A
     // name matching neither is rejected instead of silently generating
     // voiceless.
-    be.synthesize = [q, &lang](const tts_request & req, const tts_sink & sink, std::string & err) -> int {
+    be.synthesize = [q, &lang, design_synthesize](const tts_request & req, const tts_sink & sink,
+                                                  std::string & err) -> int {
+        if (req.model == DESIGN_MODEL_ID) {
+            return design_synthesize(req, sink, err);
+        }
         struct qt_tts_params p;
         qt_tts_default_params(&p);
         p.text = req.input.c_str();
@@ -294,55 +440,8 @@ int main(int argc, char ** argv) {
             p.instruct = req.instructions.c_str();
         }
 
-        // Sampling overrides ride straight into the ABI, each field
-        // driving its own stack. A temperature of zero selects greedy
-        // decoding on that stack.
-        p.seed = req.seed;
-        if (req.max_new_tokens != -1) {
-            p.max_new_tokens = req.max_new_tokens;
-        }
-        if (req.top_k != -1) {
-            p.top_k = req.top_k;
-        }
-        if (!std::isnan(req.temperature)) {
-            p.temperature = req.temperature;
-        }
-        if (!std::isnan(req.top_p)) {
-            p.top_p = req.top_p;
-        }
-        if (req.subtalker_top_k != -1) {
-            p.subtalker_top_k = req.subtalker_top_k;
-        }
-        if (!std::isnan(req.subtalker_temperature)) {
-            p.subtalker_temperature = req.subtalker_temperature;
-        }
-        if (!std::isnan(req.subtalker_top_p)) {
-            p.subtalker_top_p = req.subtalker_top_p;
-        }
-        if (!std::isnan(req.repetition_penalty)) {
-            p.repetition_penalty = req.repetition_penalty;
-        }
-
-        // Trampoline : the C ABI on_chunk forwards to the C++ sink.
-        const tts_sink * sink_ptr = &sink;
-        if (req.format == "pcm") {
-            p.on_chunk = [](const float * s, int ns, void * u) -> bool {
-                return (*static_cast<const tts_sink *>(u))(s, ns);
-            };
-            p.on_chunk_user_data = (void *) sink_ptr;
-        }
-
-        struct qt_audio out = {};
-        enum qt_status  rc  = qt_synthesize(q, &p, &out);
-        if (rc == QT_STATUS_OK && p.on_chunk == NULL && out.n_samples > 0) {
-            sink(out.samples, out.n_samples);
-        }
-        qt_audio_free(&out);
-        if (rc != QT_STATUS_OK) {
-            err = qt_last_error();
-            return (int) rc;
-        }
-        return 0;
+        apply_sampling(req, p);
+        return run_synthesis(q, p, req, sink, err);
     };
 
     int rc = tts_server_run(be, cfg);

@@ -7,6 +7,11 @@
 #   VOICEREAD_MODEL   1.7b (better voice) or 0.6b (lighter)   (default 1.7b)
 #   VOICEREAD_QUANT   Q8_0 (better) or Q4_K_M (smaller)       (default Q8_0)
 #   VOICEREAD_DEVICE  Vulkan0, CPU, ...                       (default: best available)
+#   VOICEREAD_DESIGN  0 turns "Describe a voice" off and skips its 2 GB model   (default 1)
+#   VOICEREAD_DESIGN_DEVICE  where a described voice is made   (default CPU; e.g. Vulkan0 if the
+#                            graphics card has room for a second model)
+#   VOICEREAD_NAME    name phones see when they search for PCs (default: this computer's name)
+#   VOICEREAD_DISCOVERY  0 stops answering phones that search the local network   (default 1)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -14,13 +19,21 @@ $port   = if ($env:VOICEREAD_PORT)  { $env:VOICEREAD_PORT }  else { '8765' }
 $size   = if ($env:VOICEREAD_MODEL) { $env:VOICEREAD_MODEL } else { '1.7b' }
 $quant  = if ($env:VOICEREAD_QUANT) { $env:VOICEREAD_QUANT } else { 'Q8_0' }
 $device = $env:VOICEREAD_DEVICE
+$design       = ($env:VOICEREAD_DESIGN -ne '0')
+$designDevice = if ($env:VOICEREAD_DESIGN_DEVICE) { $env:VOICEREAD_DESIGN_DEVICE } else { 'CPU' }
+$pcName       = $env:VOICEREAD_NAME
+$discovery    = ($env:VOICEREAD_DISCOVERY -ne '0')
 
 $talker  = "qwen-talker-$size-base-$quant.gguf"
 $codec   = 'qwen-tokenizer-12hz-Q8_0.gguf'
+# "Describe a voice" uses a separate model, which only exists in the 1.7b size.
+$designTalker = "qwen-talker-1.7b-voicedesign-$quant.gguf"
 $baseUrl = 'https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/main'
 
 New-Item -ItemType Directory -Force -Path models | Out-Null
-foreach ($f in @($talker, $codec)) {
+$files = @($talker, $codec)
+if ($design) { $files += $designTalker }
+foreach ($f in $files) {
     $target = Join-Path 'models' $f
     if (-not (Test-Path $target) -or (Get-Item $target).Length -eq 0) {
         Write-Host "Downloading $f (one time)..."
@@ -57,6 +70,7 @@ Write-Host '  In the phone app: Models -> PC companion'
 Write-Host "      Address       ${lanIp}:$port"
 Write-Host "      Pairing code  $code"
 Write-Host ''
+Write-Host ("  Describe a voice: {0}    Found by phones searching this network: {1}" -f $(if ($design) { 'on' } else { 'off' }), $(if ($discovery) { 'yes' } else { 'no' }))
 Write-Host '  Only devices on your local network are answered. Press Ctrl+C to stop.'
 Write-Host '  If Windows asks about the firewall, allow access on Private networks only.'
 Write-Host ''
@@ -65,5 +79,8 @@ $env:TTS_API_KEY = $code
 $serverArgs = @('--model', (Join-Path 'models' $talker), '--codec', (Join-Path 'models' $codec),
                 '--host', '0.0.0.0', '--port', $port, '--lan-only', '--lang', 'auto', '--alias', $talker)
 if ($device) { $serverArgs += @('--device', $device) }
+if ($design) { $serverArgs += @('--design-model', (Join-Path 'models' $designTalker), '--design-device', $designDevice) }
+if ($discovery) { $serverArgs += '--discovery' }
+if ($pcName) { $serverArgs += @('--name', $pcName) }
 & (Join-Path $PSScriptRoot 'tts-server.exe') @serverArgs
 exit $LASTEXITCODE
