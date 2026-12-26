@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,16 +59,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voiceread.app.data.VoiceProfileEntity
+import com.voiceread.app.service.CompanionSettings
 import com.voiceread.app.service.RecorderUiState
 import com.voiceread.app.ui.components.FluidWaveformBars
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
+import com.voiceread.companion.CompanionClient
+import com.voiceread.companion.VoicePresets
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 data class PendingPurifiedDraft(
@@ -77,7 +86,9 @@ data class PendingPurifiedDraft(
     val detectedGender: String,
     val f0MedianHz: Float,
     val durationSec: Float,
-    val sourceType: String
+    val sourceType: String,
+    /** English fork: a name to offer in the save card (described voices). Blank uses the usual default. */
+    val suggestedName: String = ""
 )
 
 @Composable
@@ -100,7 +111,9 @@ fun VoiceStudioScreen(
     onDiscardDraft: () -> Unit,
     onEditVoiceMeta: (String, String, String, String) -> Unit,
     onDeleteVoice: (VoiceProfileEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // English fork: "Describe a voice". Called with the new voice's clip (a WAV file), a gender and a name to offer.
+    onVoiceDesigned: (wav: ByteArray, gender: String, suggestedName: String) -> Unit = { _, _, _ -> }
 ) {
     val colors = LocalVoiceReadColors.current
     val haptics = LocalHapticFeedback.current
@@ -251,6 +264,11 @@ fun VoiceStudioScreen(
             }
         }
 
+        // English fork: make a voice from a description (presets included), using the PC companion
+        item {
+            DescribeVoiceCard(onVoiceDesigned = onVoiceDesigned)
+        }
+
         // 刻录完成后弹出：AB 试听 + 24kHz 原声/降噪选择 + 自定义命名与性别确认
         item {
             AnimatedVisibility(visible = pendingDraft != null) {
@@ -299,8 +317,45 @@ fun VoiceStudioScreen(
         }
 
         // 2. 本地录制声线 vs 3. 本地上传/导入声线（分区清晰隔离）
-        val recordedVoices = voices.filter { !it.isBuiltIn && it.sourceType != "IMPORT" && it.sourceType != "BUILTIN" }
+        val describedVoices = voices.filter { !it.isBuiltIn && it.sourceType == "DESIGN" }
+        val recordedVoices = voices.filter {
+            !it.isBuiltIn && it.sourceType != "IMPORT" && it.sourceType != "BUILTIN" && it.sourceType != "DESIGN"
+        }
         val importedVoices = voices.filter { !it.isBuiltIn && it.sourceType == "IMPORT" }
+
+        // English fork: voices made from a description, shown only once there is one
+        if (describedVoices.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Described voices (${describedVoices.size})",
+                        color = colors.textPrimary,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Presets / your descriptions",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            items(describedVoices, key = { it.id }) { voice ->
+                VoiceLibraryItemCard(
+                    voice = voice,
+                    isPlaying = playingPreviewPath == voice.cleanWavPath,
+                    onPlayToggle = { onTogglePreviewAudio(voice.cleanWavPath) },
+                    onEdit = { editingVoice = voice },
+                    onDelete = { onDeleteVoice(voice) }
+                )
+            }
+        }
 
         item {
             Row(
@@ -598,6 +653,122 @@ private fun CaptureModeCard(
     }
 }
 
+/**
+ * English fork: "Describe a voice". A preset or the user's own words go to the PC companion, whose
+ * voice-design model invents a voice and speaks a short passage with it. That clip comes back as a
+ * draft voice to preview, name and save, exactly like a recording, and from then on it is an
+ * ordinary cloned voice that every engine can use, with or without the PC.
+ */
+@Composable
+private fun DescribeVoiceCard(
+    onVoiceDesigned: (wav: ByteArray, gender: String, suggestedName: String) -> Unit
+) {
+    val colors = LocalVoiceReadColors.current
+    val context = LocalContext.current
+    val companion by remember { CompanionSettings.of(context) }.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var description by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    val pc = companion.current
+    val canUsePc = pc != null && pc.address.isNotBlank() && pc.pairingCode.isNotBlank()
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        border = BorderStroke(0.75.dp, colors.hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Describe a voice", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Pick a preset or write your own. Your PC companion invents the voice; you then preview, name and save it.",
+                color = colors.textSecondary,
+                fontSize = 11.5.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                VoicePresets.all.forEach { preset ->
+                    val chosen = description == preset.description
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (chosen) colors.accent else colors.surfaceElevated,
+                        modifier = Modifier.clickable(enabled = !busy) { description = preset.description }
+                    ) {
+                        Text(
+                            text = preset.label,
+                            color = if (chosen) Color.White else colors.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it.take(400) },
+                enabled = !busy,
+                label = { Text("Description") },
+                placeholder = { Text("A gruff old sea captain with a Scottish accent, slow and dry") },
+                minLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    enabled = canUsePc && !busy && description.isNotBlank(),
+                    onClick = {
+                        val target = pc
+                        if (target != null) {
+                            val wanted = description.trim()
+                            val preset = VoicePresets.all.firstOrNull { it.description == wanted }
+                            busy = true
+                            message = "Creating the voice on ${target.name}. This can take a minute…"
+                            scope.launch {
+                                val made = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        CompanionClient(target.address, target.pairingCode)
+                                            .designVoice(wanted, VoicePresets.REFERENCE_TEXT)
+                                    }
+                                }
+                                busy = false
+                                made.onSuccess { wav ->
+                                    message = "Done. Preview it below. Not right? Tap Create voice again for a different take."
+                                    onVoiceDesigned(
+                                        wav,
+                                        preset?.gender ?: VoicePresets.guessGender(wanted),
+                                        preset?.label ?: "Described voice"
+                                    )
+                                }.onFailure { e ->
+                                    message = e.message ?: "The voice could not be created."
+                                }
+                            }
+                        }
+                    }
+                ) { Text("Create voice") }
+                if (busy) {
+                    CircularProgressIndicator(
+                        color = colors.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            val note = when {
+                !canUsePc -> "This needs a PC companion. Add one on the Models tab (it does not have to be switched on for reading)."
+                else -> message
+            }
+            if (note.isNotBlank()) {
+                Text(note, color = if (canUsePc) colors.textPrimary else colors.textSecondary, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
 @Composable
 private fun DraftSaveCard(
     draft: PendingPurifiedDraft,
@@ -614,7 +785,7 @@ private fun DraftSaveCard(
             "MALE" -> "Male"
             else -> "Custom"
         }
-        mutableStateOf("$gLabel voice #${(draft.voiceId.hashCode() and 0xFF) % 99 + 1}")
+        mutableStateOf(draft.suggestedName.ifBlank { "$gLabel voice #${(draft.voiceId.hashCode() and 0xFF) % 99 + 1}" })
     }
     var selectedGender by remember(draft.voiceId) { mutableStateOf(draft.detectedGender) }
     var refText by remember(draft.voiceId) { mutableStateOf(draft.refText) }

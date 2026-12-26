@@ -59,6 +59,8 @@ import com.voiceread.app.service.ModelPackUiState
 import com.voiceread.app.service.PerfLog
 import com.voiceread.app.service.PerfSettings
 import com.voiceread.companion.CompanionClient
+import com.voiceread.companion.CompanionDiscovery
+import com.voiceread.companion.FoundPc
 import com.voiceread.companion.SavedPcs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -281,6 +283,9 @@ private fun PcCompanionCard(
     var busy by remember { mutableStateOf(false) }
     // what "Check all" found, by address
     var found by remember { mutableStateOf(mapOf<String, String>()) }
+    // what "Find PCs" found on the network; null until a search has run
+    var discovered by remember { mutableStateOf<List<FoundPc>?>(null) }
+    var searching by remember { mutableStateOf(false) }
 
     val restartEngine = { if (ttsProcessAlive) onRestartEngine() }
     val openEditor = { index: Int ->
@@ -323,6 +328,63 @@ private fun PcCompanionCard(
                         restartEngine()
                     }
                 )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    enabled = !searching,
+                    onClick = {
+                        searching = true
+                        result = ""
+                        scope.launch {
+                            discovered = withContext(Dispatchers.IO) { CompanionDiscovery.find() }
+                            searching = false
+                        }
+                    }
+                ) { Text(if (searching) "Searching…" else "Find PCs") }
+                Text(
+                    "Looks for running companions on this Wi-Fi",
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+            discovered?.let { list ->
+                if (list.isEmpty()) {
+                    Text(
+                        "No PC answered. Check that the companion is running, that the phone is on the same " +
+                            "network, and that the PC's firewall allows it. You can still add it by address.",
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp
+                    )
+                }
+                list.forEach { pc ->
+                    val savedAt = state.pcs.indexOfFirst { it.address == pc.address }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f).padding(start = 12.dp)) {
+                            Text(pc.name, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                pc.address + (if (pc.canDesignVoices) " · can describe voices" else ""),
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        if (savedAt >= 0) {
+                            Text("Saved", color = colors.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(end = 12.dp))
+                        } else {
+                            TextButton(
+                                enabled = state.pcs.size < SavedPcs.MAX,
+                                onClick = {
+                                    // only the pairing code is left to type
+                                    name = pc.name
+                                    address = pc.address
+                                    code = ""
+                                    result = "Type the pairing code shown on ${pc.name}, then tap Save and test."
+                                    editing = EDITOR_NEW
+                                }
+                            ) { Text("Add") }
+                        }
+                    }
+                }
             }
 
             if (state.pcs.isNotEmpty()) {

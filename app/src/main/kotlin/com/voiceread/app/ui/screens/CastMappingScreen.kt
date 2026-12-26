@@ -692,6 +692,7 @@ private fun VoicePickerBottomSheetContent(
                                     val srcTag = when {
                                         isBuiltInVoice -> "Built-in"
                                         v.sourceType == "IMPORT" -> "Imported"
+                                        v.sourceType == "DESIGN" -> "Described"
                                         else -> "Recorded"
                                     }
                                     Surface(

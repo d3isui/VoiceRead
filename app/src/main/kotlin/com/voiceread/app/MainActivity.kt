@@ -542,6 +542,40 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * English fork: a voice the PC companion made from a description arrives as a finished 24 kHz
+     * clip of known words. It skips the clean-up step (there is no noise to remove) and goes
+     * straight to the same preview-name-save card a recording gets.
+     */
+    private fun adoptDesignedVoice(wav: ByteArray, gender: String, suggestedName: String) {
+        lifecycleScope.launch {
+            stopPreviewAudio()
+            val previous = pendingDraftState.value
+            val voiceId = "v_${UUID.randomUUID().toString().take(8)}"
+            val draft = withContext(Dispatchers.IO) {
+                // an earlier take that was never saved is replaced by this one
+                previous?.let { File(it.dirPath).deleteRecursively() }
+                val dir = File(appInstance.repository.voicesDir, voiceId).apply { mkdirs() }
+                val clip = File(dir, "designed_24k.wav")
+                clip.writeBytes(wav)
+                PendingPurifiedDraft(
+                    voiceId = voiceId,
+                    dirPath = dir.absolutePath,
+                    cleanWavPath = clip.absolutePath,
+                    rawWavPath = clip.absolutePath,
+                    refText = com.voiceread.companion.VoicePresets.REFERENCE_TEXT,
+                    detectedGender = gender,
+                    f0MedianHz = 0f,
+                    durationSec = com.voiceread.companion.WavInfo.read(wav)?.durationSec ?: 0f,
+                    sourceType = "DESIGN",
+                    suggestedName = suggestedName
+                )
+            }
+            pendingDraftState.value = draft
+            emitMessage("Voice created. Preview it, then name and save.")
+        }
+    }
+
+    /**
      * 拉起独立短命进程 `:purify` 执行 GTCRN 去噪 + Silero VAD 优选黄金干声 + F0 性别检测，
      * 完成后 `:purify` 自动调用 `Process.killProcess()` 彻底释放全部 ONNX 内存。
      */
@@ -838,6 +872,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             },
+                            onVoiceDesigned = { wav, gender, suggestedName -> adoptDesignedVoice(wav, gender, suggestedName) },
                             onDiscardDraft = {
                                 stopPreviewAudio()
                                 pendingDraftState.value?.let { File(it.dirPath).deleteRecursively() }
@@ -1019,6 +1054,7 @@ class MainActivity : ComponentActivity() {
         onTogglePreview: (String) -> Unit,
         onSaveDraft: (PendingPurifiedDraft, String, String, String, Boolean) -> Unit,
         onDiscardDraft: () -> Unit,
+        onVoiceDesigned: (ByteArray, String, String) -> Unit,
         onEditVoiceMeta: (String, String, String, String) -> Unit,
         onDeleteVoice: (VoiceProfileEntity) -> Unit,
         onToggleMirror: (Boolean) -> Unit,
@@ -1102,6 +1138,7 @@ class MainActivity : ComponentActivity() {
                             onTogglePreviewAudio = onTogglePreview,
                             onSaveDraftVoice = onSaveDraft,
                             onDiscardDraft = onDiscardDraft,
+                            onVoiceDesigned = onVoiceDesigned,
                             onEditVoiceMeta = onEditVoiceMeta,
                             onDeleteVoice = onDeleteVoice
                         )
