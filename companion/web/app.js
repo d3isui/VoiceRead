@@ -790,8 +790,8 @@
       h('button', { class: 'step', id: 'piece-back', type: 'button', 'aria-label': 'Previous sentence', onclick: function () { jump(state.index - 1); } }, '‹'),
       playButton,
       h('button', { class: 'step', id: 'piece-on', type: 'button', 'aria-label': 'Next sentence', onclick: function () { jump(state.index + 1); } }, '›'),
-      h('span', null, h('label', { for: 'speed-pick' }, 'Speed'), speedSelect),
-      state.voices.length ? h('span', null, h('label', { for: 'voice-pick' }, 'Voice'), voiceSelect) : null,
+      h('span', { class: 'pick' }, h('label', { for: 'speed-pick' }, 'Speed'), speedSelect),
+      state.voices.length ? h('span', { class: 'pick wide' }, h('label', { for: 'voice-pick' }, 'Voice'), voiceSelect) : null,
       sayLine));
     paintTransport();
   }

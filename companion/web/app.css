@@ -314,5 +314,10 @@ dialog .row { justify-content: flex-end; margin-top: 1rem; }
   .sheet h2 { font-size: 1.4rem; }
   .masthead h1 { font-size: 1.6rem; }
   .transport .say { order: 5; flex-basis: 100%; }
+  /* speed and voice share one row under the buttons, the voice taking what is left */
+  .transport .pick { display: flex; align-items: center; }
+  .transport .pick select { min-width: 0; }
+  .transport .pick.wide { flex: 1; min-width: 0; }
+  .transport .pick.wide select { flex: 1; width: auto; }
   .reader-top .inner, .transport .inner { padding-left: 0.9rem; padding-right: 0.9rem; }
 }
