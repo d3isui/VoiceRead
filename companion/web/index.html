@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <title>VoiceRead</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <noscript><p class="plain-note">VoiceRead needs JavaScript switched on in this browser.</p></noscript>
+
+  <!-- Everything on the page is built by app.js. Story text is always placed as plain text. -->
+  <div id="app"></div>
+
+  <audio id="player" preload="auto"></audio>
+  <input id="story-file" type="file" accept=".epub,.html,.htm,.xhtml,.txt,application/epub+zip,text/html,text/plain" hidden>
+  <input id="clip-file" type="file" accept="audio/*,video/*,.wav,.mp3,.m4a,.ogg,.flac" hidden>
+
+  <script src="core.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

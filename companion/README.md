@@ -4,8 +4,11 @@ Lets a Windows or Linux computer generate the speech for the VoiceRead phone app
 processor or graphics card. The phone sends each sentence over your home network, the computer
 sends the audio back, and the phone plays and caches it as usual.
 
-It is the speech engine's own server (`tts-server` from qwentts.cpp) with two additions for home
-use: a pairing code, and a rule that only local-network devices are answered.
+It also serves a **web reader**: a page any browser on your network can open to add a story and
+have this computer read it aloud, with no app to install.
+
+It is the speech engine's own server (`tts-server` from qwentts.cpp) with additions for home
+use: a pairing code, a rule that only local-network devices are answered, and the web reader.
 
 ## Start it
 
@@ -23,6 +26,9 @@ voice"). Then it prints:
 In the phone app: Models -> PC companion
     Address       192.168.1.20:8765
     Pairing code  K7PX9M2QWD
+
+In a browser on this network:  http://192.168.1.20:8765   (asks for the same pairing code)
+In a browser on this computer: http://localhost:8765
 ```
 
 ## Connect the phone
@@ -42,6 +48,35 @@ which of them are running right now.
 the old folder into the new one before starting, so nothing is downloaded twice and the phone
 stays paired.
 
+## Read in a browser
+
+Open the address the companion prints (for example `http://192.168.1.20:8765`) in a browser on a
+laptop, tablet or phone on the same network, and type the pairing code once.
+
+- **Add a story:** choose an EPUB, a saved web page (HTML) or a text file, drop a file on the
+  page, or paste text. For AO3, open the work, choose **Download → HTML**, and pick that file;
+  the page shows its tags and details. To update a work in progress, download it again and pick
+  the new file: the story is updated and your place is kept.
+- **Listen:** press Play. The sentence being read is highlighted, and clicking any sentence
+  starts from there. Speed, voice and chapter are in the bar at the bottom. Space plays and
+  pauses; the arrow keys step a sentence.
+- **Voices:** make one from a description (presets included) or from a 5 to 30 second clip of
+  someone speaking. Recording with the microphone only works when the page is opened on the
+  companion computer itself, at `http://localhost:8765`, because browsers allow the microphone
+  only there or on encrypted sites.
+- **Pronunciation fixes** are under Settings.
+
+Things to know:
+
+- Stories, voices and your place are kept **in that browser**, on that device. They are not
+  stored on this computer and do not follow you to another browser or to the phone app.
+- The page needs this computer running to speak. It does not save audio for offline listening;
+  the phone app does that.
+- The page never fetches anything from the internet. It cannot import from an AO3 link; use a
+  downloaded file.
+- Copy-protected EPUBs (most shop-bought ones) cannot be read.
+- Set `VOICEREAD_WEB=0` to switch the web reader off.
+
 ## Describe a voice
 
 In the app's **Voices** tab, **Describe a voice** asks this computer to invent a voice from a
@@ -58,8 +93,11 @@ including the phone's own, without this computer.
 
 - The server refuses any device whose address is not a home-network address
   (10.x, 172.16-31.x, 192.168.x, or the IPv6 equivalents), even if your router forwards a port to it.
-- Every request needs the pairing code. It is created on first start and kept in
-  `pairing-code.txt`. Delete that file to get a new one.
+- Every request for speech or voices needs the pairing code. It is created on first start and
+  kept in `pairing-code.txt`. Delete that file to get a new one.
+- The web reader's own files (the page, its script and style) are given to any local device
+  without the code, so the page can load and ask for it. Nothing else in this folder is served.
+  A browser keeps the code you type until you choose **Forget the pairing code** in the page's Settings.
 - The phone app refuses to connect to anything but a home-network address.
 - **Find PCs** works by the phone broadcasting one small question on the network it is on.
   This computer answers only local addresses, with its name, port and model names. The pairing
@@ -81,6 +119,7 @@ Set these as environment variables before starting:
 | `VOICEREAD_DESIGN_DEVICE` | Where a described voice is made | `CPU` |
 | `VOICEREAD_NAME` | Name phones see when they search | computer's name |
 | `VOICEREAD_DISCOVERY` | `0` stops answering phones that search the network | `1` |
+| `VOICEREAD_WEB` | `0` turns the web reader off | `1` |
 
 The server prints which device it chose when it starts. If the graphics card gives trouble, set
 `VOICEREAD_DEVICE=CPU`.

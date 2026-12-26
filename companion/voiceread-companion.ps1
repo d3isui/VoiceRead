@@ -1,6 +1,6 @@
 # VoiceRead PC companion (Windows).
 # Downloads the speech model on first run, shows the address and pairing code to type into the
-# phone app, and starts the speech server for devices on the local network only.
+# phone app or a browser, and starts the speech server for devices on the local network only.
 #
 # Optional settings (environment variables):
 #   VOICEREAD_PORT    port to listen on                      (default 8765)
@@ -12,6 +12,7 @@
 #                            graphics card has room for a second model)
 #   VOICEREAD_NAME    name phones see when they search for PCs (default: this computer's name)
 #   VOICEREAD_DISCOVERY  0 stops answering phones that search the local network   (default 1)
+#   VOICEREAD_WEB     0 turns the web reader (the page browsers open) off      (default 1)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -23,6 +24,8 @@ $design       = ($env:VOICEREAD_DESIGN -ne '0')
 $designDevice = if ($env:VOICEREAD_DESIGN_DEVICE) { $env:VOICEREAD_DESIGN_DEVICE } else { 'CPU' }
 $pcName       = $env:VOICEREAD_NAME
 $discovery    = ($env:VOICEREAD_DISCOVERY -ne '0')
+# the web reader's files come in the "web" folder next to this script
+$web          = ($env:VOICEREAD_WEB -ne '0') -and (Test-Path (Join-Path 'web' 'index.html'))
 
 $talker  = "qwen-talker-$size-base-$quant.gguf"
 $codec   = 'qwen-tokenizer-12hz-Q8_0.gguf'
@@ -70,6 +73,11 @@ Write-Host '  In the phone app: Models -> PC companion'
 Write-Host "      Address       ${lanIp}:$port"
 Write-Host "      Pairing code  $code"
 Write-Host ''
+if ($web) {
+    Write-Host "  In a browser on this network:  http://${lanIp}:$port   (asks for the same pairing code)"
+    Write-Host "  In a browser on this computer: http://localhost:$port"
+    Write-Host ''
+}
 Write-Host ("  Describe a voice: {0}    Found by phones searching this network: {1}" -f $(if ($design) { 'on' } else { 'off' }), $(if ($discovery) { 'yes' } else { 'no' }))
 Write-Host '  Only devices on your local network are answered. Press Ctrl+C to stop.'
 Write-Host '  If Windows asks about the firewall, allow access on Private networks only.'
@@ -82,5 +90,6 @@ if ($device) { $serverArgs += @('--device', $device) }
 if ($design) { $serverArgs += @('--design-model', (Join-Path 'models' $designTalker), '--design-device', $designDevice) }
 if ($discovery) { $serverArgs += '--discovery' }
 if ($pcName) { $serverArgs += @('--name', $pcName) }
+if ($web) { $serverArgs += @('--web-root', 'web') }
 & (Join-Path $PSScriptRoot 'tts-server.exe') @serverArgs
 exit $LASTEXITCODE

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # VoiceRead PC companion (Linux).
 # Downloads the speech model on first run, shows the address and pairing code to type into the
-# phone app, and starts the speech server for devices on the local network only.
+# phone app or a browser, and starts the speech server for devices on the local network only.
 #
 # Optional settings (environment variables):
 #   VOICEREAD_PORT    port to listen on                      (default 8765)
@@ -13,6 +13,7 @@
 #                            graphics card has room for a second model)
 #   VOICEREAD_NAME    name phones see when they search for PCs (default: this computer's name)
 #   VOICEREAD_DISCOVERY  0 stops answering phones that search the local network   (default 1)
+#   VOICEREAD_WEB     0 turns the web reader (the page browsers open) off      (default 1)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -24,6 +25,9 @@ DESIGN="${VOICEREAD_DESIGN:-1}"
 DESIGN_DEVICE="${VOICEREAD_DESIGN_DEVICE:-CPU}"
 PC_NAME="${VOICEREAD_NAME:-}"
 DISCOVERY="${VOICEREAD_DISCOVERY:-1}"
+WEB="${VOICEREAD_WEB:-1}"
+# the web reader's files come in the "web" folder next to this script
+[ -f web/index.html ] || WEB=0
 
 TALKER="qwen-talker-${MODEL_SIZE}-base-${QUANT}.gguf"
 CODEC="qwen-tokenizer-12hz-Q8_0.gguf"
@@ -59,6 +63,12 @@ LAN_IP="$({ ip -4 route get 1.1.1.1 2>/dev/null || true; } | awk '{for (i = 1; i
 [ -n "$LAN_IP" ] || LAN_IP="$({ hostname -I 2>/dev/null || true; } | awk '{print $1}')"
 [ -n "$LAN_IP" ] || LAN_IP="<this computer's address>"
 
+WEB_LINES=""
+[ "$WEB" != "0" ] && WEB_LINES="
+  In a browser on this network:  http://$LAN_IP:$PORT   (asks for the same pairing code)
+  In a browser on this computer: http://localhost:$PORT
+"
+
 cat <<BANNER
 
   VoiceRead PC companion
@@ -66,7 +76,7 @@ cat <<BANNER
   In the phone app: Models -> PC companion
       Address       $LAN_IP:$PORT
       Pairing code  $CODE
-
+$WEB_LINES
   Describe a voice: $([ "$DESIGN" != "0" ] && echo "on" || echo "off")    Found by phones searching this network: $([ "$DISCOVERY" != "0" ] && echo "yes" || echo "no")
   Only devices on your local network are answered. Press Ctrl+C to stop.
 
@@ -79,4 +89,5 @@ args=(--model "models/$TALKER" --codec "models/$CODEC" --host 0.0.0.0 --port "$P
 [ "$DESIGN" != "0" ] && args+=(--design-model "models/$DESIGN_TALKER" --design-device "$DESIGN_DEVICE")
 [ "$DISCOVERY" != "0" ] && args+=(--discovery)
 [ -n "$PC_NAME" ] && args+=(--name "$PC_NAME")
+[ "$WEB" != "0" ] && args+=(--web-root web)
 exec ./tts-server "${args[@]}"

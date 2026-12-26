@@ -66,3 +66,6 @@ __pycache__/
 # PC companion: never commit a pairing code or downloaded models
 companion/pairing-code.txt
 companion/models/
+
+# Test tools for the web reader (installed with npm ci)
+companion/web-tests/node_modules/

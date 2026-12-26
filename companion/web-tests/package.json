@@ -1,0 +1,15 @@
+{
+  "name": "voiceread-web-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Checks for the VoiceRead web reader. Nothing in this folder is served or packaged.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test core.test.js",
+    "e2e": "node e2e.js"
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0",
+    "puppeteer-core": "26.3.0"
+  }
+}

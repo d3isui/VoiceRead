@@ -128,6 +128,8 @@ static void print_usage(const char * prog) {
             "  --discovery             Answer \"VOICEREAD-DISCOVER 1\" UDP probes from the local network on the\n"
             "                          listen port, so phones can find this server\n"
             "  --name <label>          Name given to phones that find this server (default: the host name)\n"
+            "  --web-root <dir>        Serve the web page in this folder at / (its files need no pairing code;\n"
+            "                          the API under /v1/ still does)\n"
             "  --lang <name>           Language label when a request omits one (default: auto)\n"
             "  --max-batch <n>         Concurrent requests batched on the GPU (default: 1)\n"
             "  --no-fa                 Disable flash attention\n"
@@ -185,6 +187,8 @@ int main(int argc, char ** argv) {
             cfg.discovery = true;
         } else if (!std::strcmp(arg, "--name") && i + 1 < argc) {
             cfg.name = argv[++i];
+        } else if (!std::strcmp(arg, "--web-root") && i + 1 < argc) {
+            cfg.web_root = argv[++i];
         } else if (!std::strcmp(arg, "--lang") && i + 1 < argc) {
             lang = argv[++i];
         } else if (!std::strcmp(arg, "--no-fa")) {

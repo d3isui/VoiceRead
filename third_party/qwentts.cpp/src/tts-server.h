@@ -18,6 +18,9 @@
 //   DELETE /v1/audio/voices/{name}  drop a registered voice
 //   GET    /health                  liveness probe
 //
+// With a web root the server also serves that folder's files at "/" (a web
+// page that uses the API above).
+//
 // With discovery enabled the listen port also answers, over UDP, the probe
 // "VOICEREAD-DISCOVER 1" from local network addresses with a JSON datagram
 // {service, version, name, port, pairing, models}.
@@ -129,6 +132,11 @@ struct server_config {
     // never contains the pairing code.
     bool        discovery = false;
     std::string name;  // name given in the discovery reply, the host name when empty
+    // Folder holding a web page (index.html and what it loads) to serve at "/".
+    // The page's files are public to whoever may reach the server: with a web
+    // root, reading them needs no pairing code, the API under /v1/ still does,
+    // and the page sends it with each API call. Without a web root nothing changes.
+    std::string web_root;
 };
 
 // True for loopback, private and link-local addresses, in the textual form
@@ -826,7 +834,13 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
             tts_json_error(res, 403, "forbidden", "this server only answers the local network");
             return httplib::Server::HandlerResponse::Handled;
         }
-        if (!cfg.api_key.empty() && req.method != "OPTIONS" && req.path != "/health") {
+        // With a web page being served, reading its files and /health is open and
+        // everything else needs the pairing code: any request that is not a plain
+        // GET or HEAD, and any path with "/v1/" in it (the API), wherever in the
+        // path that is. Without a web page, everything but /health needs it, as before.
+        const bool page_read = (req.method == "GET" || req.method == "HEAD") && req.path.find("/v1/") == std::string::npos;
+        const bool guarded   = cfg.web_root.empty() ? req.path != "/health" : !page_read;
+        if (!cfg.api_key.empty() && req.method != "OPTIONS" && guarded) {
             const std::string prefix = "Bearer ";
             std::string       auth   = req.get_header_value("Authorization");
             bool ok = auth.size() > prefix.size() && auth.compare(0, prefix.size(), prefix) == 0 &&
@@ -853,6 +867,25 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
         res.set_header("Access-Control-Allow-Headers", "Content-Type");
     });
 
+    // The web page: plain files from one folder. cpp-httplib refuses paths that
+    // climb out of it. The page may only load its own files and talk to this
+    // server, whatever ends up inside it (see the Content-Security-Policy).
+    if (!cfg.web_root.empty()) {
+        const httplib::Headers page_headers = {
+            { "Content-Security-Policy",
+             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; "
+              "media-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" },
+            { "X-Content-Type-Options", "nosniff" },
+            { "Referrer-Policy", "no-referrer" },
+            { "Cross-Origin-Resource-Policy", "same-origin" },
+            { "Cache-Control", "no-cache" }
+        };
+        if (!svr.set_mount_point("/", cfg.web_root, page_headers)) {
+            qt_log(QT_LOG_ERROR, "[Server] FATAL: the web folder %s does not exist", cfg.web_root.c_str());
+            return 1;
+        }
+    }
+
     svr.Post("/v1/audio/speech",
              [&be](const httplib::Request & req, httplib::Response & res) { tts_handle_speech(be, req, res); });
     svr.Get("/v1/models",
@@ -872,6 +905,9 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
     qt_log(QT_LOG_INFO, "[Server] listening on %s:%d", cfg.host.c_str(), cfg.port);
     qt_log(QT_LOG_INFO, "[Server] pairing code %s, local network only %s", cfg.api_key.empty() ? "off" : "required",
            cfg.lan_only ? "on" : "off");
+    if (!cfg.web_root.empty()) {
+        qt_log(QT_LOG_INFO, "[Server] web reader served from %s", cfg.web_root.c_str());
+    }
     if (cfg.api_key.empty() && !tts_addr_is_local(cfg.host)) {
         qt_log(QT_LOG_WARN, "[Server] listening beyond this machine without --api-key: anyone who can reach it can use it");
     }

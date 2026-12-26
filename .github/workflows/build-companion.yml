@@ -2,8 +2,8 @@ name: Build PC companion
 
 # English fork: builds the PC companion (the engine's tts-server plus launchers) for Linux and
 # Windows, with processor and Vulkan graphics-card support in one package, and checks it by
-# running real speech generation on the processor. Runners have no graphics card, so the Vulkan
-# path is compiled here but never executed.
+# running real speech generation on the processor, including through the web reader in a real
+# browser. Runners have no graphics card, so the Vulkan path is compiled here but never executed.
 
 on:
   workflow_dispatch:
@@ -25,7 +25,7 @@ jobs:
   linux-x64:
     name: Linux x64
     runs-on: ubuntu-22.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +47,7 @@ jobs:
           mkdir -p pkg/VoiceRead-Companion
           cp -a build/tts-server build/*.so* pkg/VoiceRead-Companion/
           cp companion/voiceread-companion.sh companion/README.md pkg/VoiceRead-Companion/
+          cp -a companion/web pkg/VoiceRead-Companion/web
           cp third_party/qwentts.cpp/LICENSE pkg/VoiceRead-Companion/LICENSE-qwentts.txt
           chmod +x pkg/VoiceRead-Companion/voiceread-companion.sh pkg/VoiceRead-Companion/tts-server
           ls -la pkg/VoiceRead-Companion
@@ -85,6 +86,23 @@ jobs:
             || { echo "FAIL: voice-design is not offered"; exit 1; }
           echo "ok   voice-design is offered"
 
+          # the web reader: its own files need no code (the checks above show the API still does),
+          # and nothing outside its folder can be fetched, the pairing code file least of all
+          expect 200 "$A/"
+          expect 200 "$A/app.js"
+          expect 401 -X POST "$A/v1/audio/speech"
+          expect 401 -X POST "$A/"
+          for path in /pairing-code.txt /../pairing-code.txt /%2e%2e/pairing-code.txt /web/../../pairing-code.txt /..%2fpairing-code.txt \
+                      /..%5cpairing-code.txt /models/ /x/../v1/models /%2e/v1/models /v1%2fmodels /%761/models //v1/models /v1//models /V1/models; do
+            got="$(curl -s --path-as-is -o leak.txt -w '%{http_code}' "$A$path" || true)"
+            if [ "$got" = "200" ] || grep -q "$CODE" leak.txt; then echo "FAIL: $path was answered without the pairing code ($got)"; exit 1; fi
+          done
+          echo "ok   odd paths reach neither the pairing code file nor the API"
+          cmp <(curl -sf "$A/core.js") web/core.js || { echo "FAIL: the page's script is not served as packaged"; exit 1; }
+          curl -sI "$A/" | tr -d '\r' | grep -qi "^content-security-policy: default-src 'none'; script-src 'self'" \
+            || { echo "FAIL: the page comes without its content security policy"; exit 1; }
+          echo "ok   the web reader's page is served with its policy; nothing outside its folder is"
+
           # discovery: a probe from this machine is answered, and the answer has no pairing code in it
           cat > probe.py <<'PY'
           import json, socket, sys
@@ -112,6 +130,7 @@ jobs:
           sudo ip addr add 203.0.113.5/32 dev lo
           expect 403 --interface 203.0.113.5 -H "$AUTH" http://203.0.113.5:8765/v1/models
           expect 403 --interface 203.0.113.5 http://203.0.113.5:8765/health
+          expect 403 --interface 203.0.113.5 http://203.0.113.5:8765/
           # ...and a discovery probe from a public address gets silence
           out="$(python3 probe.py 203.0.113.5 203.0.113.5 "$CODE")"
           [ "$out" = "NO-ANSWER" ] || { echo "FAIL: discovery answered a public address: $out"; exit 1; }
@@ -192,11 +211,31 @@ jobs:
               sys.exit(1)
           PY
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Use the web reader in a real browser against the running companion
+        run: |
+          set -euo pipefail
+          cd companion/web-tests
+          npm ci --no-audit --no-fund
+          node --test core.test.js
+          # real Chrome, the packaged page, and real speech from the model on the runner's processor
+          VR_URL=http://127.0.0.1:8765 VR_CODE="$(cat ../../run/pairing-code.txt)" VR_REAL=1 VR_SHOTS="$GITHUB_WORKSPACE/web-shots" node e2e.js
+
       - name: Show the companion's log
         if: always()
         run: |
           pkill tts-server || true
           tail -n 60 companion.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-reader-screenshots
+          path: web-shots
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
@@ -207,7 +246,7 @@ jobs:
   windows-x64:
     name: Windows x64
     runs-on: windows-2022
-    timeout-minutes: 100
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -241,6 +280,7 @@ jobs:
           Copy-Item (Join-Path $server.DirectoryName 'tts-server.exe') $out
           Copy-Item (Join-Path $server.DirectoryName '*.dll') $out
           Copy-Item companion\voiceread-companion.cmd, companion\voiceread-companion.ps1, companion\README.md $out
+          Copy-Item -Recurse companion\web (Join-Path $out 'web')
           Copy-Item third_party\qwentts.cpp\LICENSE (Join-Path $out 'LICENSE-qwentts.txt')
           # the Visual C++ and OpenMP runtime files, so the PC needs no separate install
           $redist = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC' -Directory |
@@ -248,6 +288,10 @@ jobs:
           Copy-Item (Join-Path $redist.FullName 'x64\Microsoft.VC143.CRT\*.dll') $out
           Copy-Item (Join-Path $redist.FullName 'x64\Microsoft.VC143.OpenMP\*.dll') $out
           Get-ChildItem $out | Format-Table Name, Length
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Start the packaged companion on the processor and check it
         shell: pwsh
@@ -281,6 +325,17 @@ jobs:
             Expect '401' @("$A/v1/models")
             Expect '401' @('-H', 'Authorization: Bearer WRONGCODE1', "$A/v1/models")
             Expect '200' @('-H', $auth, "$A/v1/models")
+
+            # the web reader: its own files need no code, and nothing outside its folder is served
+            Expect '200' @("$A/")
+            Expect '200' @("$A/app.js")
+            Expect '401' @('-X', 'POST', "$A/v1/audio/speech")
+            foreach ($path in @('/pairing-code.txt', '/../pairing-code.txt', '/%2e%2e/pairing-code.txt', '/web/../../pairing-code.txt', '/..%2fpairing-code.txt',
+                                '/..%5cpairing-code.txt', '/web/..%5c..%5cpairing-code.txt', '/models/', '/x/../v1/models', '/%2e/v1/models', '/v1%2fmodels', '/%761/models', '//v1/models', '/V1/models')) {
+              $got = (& curl.exe -s --path-as-is -w '|%{http_code}' "$A$path") -join "`n"
+              if ($got.EndsWith('|200') -or $got.Contains($code)) { throw "$path was answered without the pairing code" }
+            }
+            Write-Host 'ok   odd paths reach neither the pairing code file nor the API'
 
             $ex = 'third_party\qwentts.cpp\examples'
             $voice = @{
@@ -329,6 +384,20 @@ jobs:
             if ($found.service -ne 'voiceread-companion' -or $found.port -ne 8765 -or -not $found.pairing) { throw "unexpected discovery answer: $answer" }
             if ($answer.Contains($code)) { throw 'the pairing code is in the discovery answer' }
             Write-Host "ok   discovery: $($found.name) $($found.models -join ', ')"
+
+            # the web reader in a real browser: the packaged page, real speech from the model
+            Push-Location companion\web-tests
+            try {
+              npm ci --no-audit --no-fund
+              if ($LASTEXITCODE -ne 0) { throw 'installing the test tools failed' }
+              node --test core.test.js
+              if ($LASTEXITCODE -ne 0) { throw 'the web reader unit tests failed' }
+              $env:VR_URL = $A
+              $env:VR_CODE = $code
+              $env:VR_REAL = '1'
+              node e2e.js
+              if ($LASTEXITCODE -ne 0) { throw 'the web reader browser check failed' }
+            } finally { Pop-Location }
           } finally {
             Get-Process tts-server -ErrorAction SilentlyContinue | Stop-Process -Force
             if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
