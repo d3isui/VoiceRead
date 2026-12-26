@@ -3,6 +3,7 @@ package com.voiceread.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,14 +50,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voiceread.app.data.Ao3Sources
 import com.voiceread.app.data.BookEntity
+import com.voiceread.app.data.WorkDetailsStore
 import com.voiceread.app.ui.components.EditorialBookCover
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
+import com.voiceread.book.SeriesGroup
+import com.voiceread.book.SeriesShelf
+import com.voiceread.book.WorkDetails
 
 @Composable
 fun BookshelfScreen(
@@ -85,6 +93,26 @@ fun BookshelfScreen(
     val ao3Sources by remember { Ao3Sources.of(context) }.state.collectAsState()
     var askLinkFor by remember { mutableStateOf<BookEntity?>(null) }
     var updateLink by remember { mutableStateOf("") }
+
+    // English fork: AO3 details of each book (tags, series, counts), the fandom filter and the series shelf
+    val allDetails by remember { WorkDetailsStore.of(context) }.state.collectAsState()
+    val details = remember(allDetails, books) { allDetails.filterKeys { id -> books.any { it.id == id } } }
+    val fandomCounts = remember(details) { SeriesShelf.fandomCounts(details, details.keys) }
+    val seriesGroups = remember(details) { SeriesShelf.groups(details) }
+    var chosenFandom by remember { mutableStateOf<String?>(null) }
+    var seriesChosen by remember { mutableStateOf(false) }
+    // a choice that no longer matches anything (its last book was deleted) falls back to "All"
+    val activeFandom = chosenFandom?.takeIf { f -> fandomCounts.any { it.first == f } }
+    val showSeries = seriesChosen && seriesGroups.isNotEmpty()
+    var detailsFor by remember { mutableStateOf<BookEntity?>(null) }
+    val uriHandler = LocalUriHandler.current
+    val openOnAo3: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
+
+    detailsFor?.let { book ->
+        details[book.id]?.let { d ->
+            WorkDetailsDialog(title = book.title, details = d, onOpenSeries = openOnAo3, onDismiss = { detailsFor = null })
+        }
+    }
 
     askLinkFor?.let { book ->
         AlertDialog(
@@ -377,33 +405,222 @@ fun BookshelfScreen(
                 }
             }
         } else {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 110.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                items(books, key = { it.id }) { book ->
-                    BookCardRow(
-                        book = book,
-                        onOpen = { onOpenBook(book) },
-                        onOpenCast = { onOpenCast(book) },
-                        onDelete = { onDeleteBook(book) },
-                        // offered for books that came from AO3 or from a saved HTML file
-                        canCheckForChapters = book.format == "EPUB" &&
-                            (ao3Sources.containsKey(book.id) || book.filePath.substringAfterLast('/').startsWith("html_")),
-                        checkEnabled = !isImporting,
-                        onCheckForChapters = {
-                            if (ao3Sources.containsKey(book.id)) {
-                                onUpdateFromAo3(book, null)
-                            } else {
-                                updateLink = ""
-                                askLinkFor = book
-                            }
+            // English fork: one card for a book, with its AO3 details and actions
+            val card: @Composable (BookEntity, String?) -> Unit = { book, partLabel ->
+                BookCardRow(
+                    book = book,
+                    onOpen = { onOpenBook(book) },
+                    onOpenCast = { onOpenCast(book) },
+                    onDelete = { onDeleteBook(book) },
+                    // offered for books that came from AO3 or from a saved HTML file
+                    canCheckForChapters = book.format == "EPUB" &&
+                        (ao3Sources.containsKey(book.id) || book.filePath.substringAfterLast('/').startsWith("html_")),
+                    checkEnabled = !isImporting,
+                    onCheckForChapters = {
+                        if (ao3Sources.containsKey(book.id)) {
+                            onUpdateFromAo3(book, null)
+                        } else {
+                            updateLink = ""
+                            askLinkFor = book
                         }
-                    )
+                    },
+                    details = details[book.id],
+                    partLabel = partLabel,
+                    onShowDetails = { detailsFor = book }
+                )
+            }
+
+            if (fandomCounts.isNotEmpty() || seriesGroups.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    ShelfChip(label = "All (${books.size})", selected = !showSeries && activeFandom == null) {
+                        seriesChosen = false
+                        chosenFandom = null
+                    }
+                    if (seriesGroups.isNotEmpty()) {
+                        ShelfChip(label = "Series (${seriesGroups.size})", selected = showSeries) {
+                            seriesChosen = true
+                            chosenFandom = null
+                        }
+                    }
+                    fandomCounts.forEach { (fandom, count) ->
+                        ShelfChip(
+                            label = (if (fandom.length > 30) fandom.take(29) + "…" else fandom) + " ($count)",
+                            selected = !showSeries && activeFandom == fandom
+                        ) {
+                            seriesChosen = false
+                            chosenFandom = fandom
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
+            if (showSeries) {
+                val byId = books.associateBy { it.id }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = 110.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    seriesGroups.forEach { group ->
+                        item(key = "series_${group.seriesId}") {
+                            SeriesHeader(group = group, onOpenSeries = { openOnAo3(group.url) })
+                        }
+                        // a book that is in two series is listed under both, so the key names the series too
+                        items(group.entries, key = { "series_${group.seriesId}_${it.bookId}" }) { entry ->
+                            byId[entry.bookId]?.let { book -> card(book, "Part ${entry.part}") }
+                        }
+                    }
+                }
+            } else {
+                val shown = if (activeFandom == null) books else books.filter { details[it.id]?.fandoms?.contains(activeFandom) == true }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = 110.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(shown, key = { it.id }) { book -> card(book, null) }
                 }
             }
         }
+    }
+}
+
+/** English fork: one choice in the shelf's filter row. */
+@Composable
+private fun ShelfChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = LocalVoiceReadColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) colors.accent else colors.surfaceElevated,
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else colors.textPrimary,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        )
+    }
+}
+
+/**
+ * English fork: the heading of one series on the series shelf. Parts that are not in the library
+ * are only known as gaps in the numbers; the button opens the series on AO3 in the browser, where
+ * the missing part can be found and downloaded. The app does not fetch it.
+ */
+@Composable
+private fun SeriesHeader(group: SeriesGroup, onOpenSeries: () -> Unit) {
+    val colors = LocalVoiceReadColors.current
+    val have = group.entries.map { it.part }.distinct()
+    val missing = group.missingParts
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Text(
+            text = group.name,
+            color = colors.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "In your library: " + (if (have.size == 1) "part " else "parts ") + numberList(have),
+            color = colors.textSecondary,
+            fontSize = 12.sp
+        )
+        if (missing.isNotEmpty()) {
+            Text(
+                text = "Not in your library: " + (if (missing.size == 1) "part " else "parts ") + numberList(missing),
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+        }
+        TextButton(onClick = onOpenSeries, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+            Text("Open series on AO3")
+        }
+    }
+}
+
+/** "1, 2, 4" for a short list; "1 to 13" style ranges for a long run, so thirteen missing parts stay one line. */
+private fun numberList(numbers: List<Int>): String {
+    val sorted = numbers.distinct().sorted()
+    val pieces = ArrayList<String>()
+    var i = 0
+    while (i < sorted.size) {
+        var j = i
+        while (j + 1 < sorted.size && sorted[j + 1] == sorted[j] + 1) j++
+        pieces.add(if (j - i >= 2) "${sorted[i]} to ${sorted[j]}" else (i..j).joinToString(", ") { sorted[it].toString() })
+        i = j + 1
+    }
+    return pieces.joinToString(", ")
+}
+
+/** English fork: everything AO3 says about a work, as saved from its downloaded file. */
+@Composable
+private fun WorkDetailsDialog(title: String, details: WorkDetails, onOpenSeries: (String) -> Unit, onDismiss: () -> Unit) {
+    val colors = LocalVoiceReadColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                val numbers = listOf(details.statusLine, details.wordsLine).filter { it.isNotBlank() }.joinToString(" · ")
+                DetailRow("Status", numbers)
+                DetailRow(
+                    "Dates",
+                    listOfNotNull(
+                        details.published.takeIf { it.isNotBlank() }?.let { "Published $it" },
+                        details.updated.takeIf { it.isNotBlank() }?.let { (if (details.isComplete) "Completed " else "Updated ") + it }
+                    ).joinToString(" · ")
+                )
+                DetailRow("Rating", details.rating)
+                DetailRow("Archive warnings", details.warnings.joinToString(", "))
+                DetailRow("Category", details.categories.joinToString(", "))
+                DetailRow("Fandom", details.fandoms.joinToString(", "))
+                DetailRow("Relationships", details.relationships.joinToString(", "))
+                DetailRow("Characters", details.characters.joinToString(", "))
+                DetailRow("Additional tags", details.tags.joinToString(", "))
+                DetailRow("Language", details.language)
+                details.series.forEach { part ->
+                    Column {
+                        Text("Series", color = colors.textSecondary, fontSize = 11.5.sp)
+                        Text("Part ${part.part} of ${part.name}", fontSize = 13.5.sp)
+                        TextButton(
+                            onClick = { onOpenSeries(SeriesShelf.seriesUrl(part.seriesId)) },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                        ) { Text("Open series on AO3") }
+                    }
+                }
+                Text(
+                    "As of the last time this work was imported or checked for new chapters.",
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    if (value.isBlank()) return
+    val colors = LocalVoiceReadColors.current
+    Column {
+        Text(label, color = colors.textSecondary, fontSize = 11.5.sp)
+        Text(value, fontSize = 13.5.sp)
     }
 }
 
@@ -415,7 +632,11 @@ private fun BookCardRow(
     onDelete: () -> Unit,
     canCheckForChapters: Boolean = false,
     checkEnabled: Boolean = true,
-    onCheckForChapters: () -> Unit = {}
+    onCheckForChapters: () -> Unit = {},
+    // English fork: AO3 details, when the book has them; "Part 2" on the series shelf
+    details: WorkDetails? = null,
+    partLabel: String? = null,
+    onShowDetails: () -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
     val progress = if (book.totalChapters > 0) {
@@ -465,12 +686,59 @@ private fun BookCardRow(
                     }
                 }
                 Text(
-                    text = "${book.author} · ${book.format} · ${book.totalChapters} chapters",
+                    text = (if (partLabel != null) "$partLabel · " else "") +
+                        "${book.author} · ${book.format} · ${book.totalChapters} chapters",
                     color = colors.textSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (details != null) {
+                    if (details.fandoms.isNotEmpty()) {
+                        Text(
+                            text = details.fandoms.take(2).joinToString(" · ") +
+                                (if (details.fandoms.size > 2) " +${details.fandoms.size - 2}" else ""),
+                            color = colors.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val numbers = listOf(details.statusLine, details.wordsLine, details.shortRating)
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    if (numbers.isNotBlank()) {
+                        Text(
+                            text = numbers,
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (details.relationships.isNotEmpty()) {
+                        Text(
+                            text = details.relationships.take(2).joinToString(" · ") +
+                                (if (details.relationships.size > 2) " +${details.relationships.size - 2}" else ""),
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    // on the series shelf the heading above already names the series
+                    if (partLabel == null && details.series.isNotEmpty()) {
+                        val first = details.series.first()
+                        Text(
+                            text = "Part ${first.part} of ${first.name}" +
+                                (if (details.series.size > 1) " +${details.series.size - 1}" else ""),
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 if (book.synopsis.isNotBlank()) {
                     Spacer(Modifier.height(5.dp))
                     Text(
@@ -512,25 +780,47 @@ private fun BookCardRow(
                         fontSize = 11.5.sp
                     )
                 }
-                if (canCheckForChapters) {
+                if (canCheckForChapters || details != null) {
                     Spacer(Modifier.height(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceElevated,
-                        modifier = Modifier.clickable(enabled = checkEnabled, onClick = onCheckForChapters)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.Refresh, null, tint = colors.textPrimary, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Check for new chapters",
-                                color = colors.textPrimary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        if (canCheckForChapters) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.surfaceElevated,
+                                modifier = Modifier.clickable(enabled = checkEnabled, onClick = onCheckForChapters)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, null, tint = colors.textPrimary, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Check for new chapters",
+                                        color = colors.textPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                        if (details != null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.surfaceElevated,
+                                modifier = Modifier.clickable(onClick = onShowDetails)
+                            ) {
+                                Text(
+                                    text = "Tags & details",
+                                    color = colors.textPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
                 }

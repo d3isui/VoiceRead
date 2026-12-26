@@ -10,10 +10,14 @@ import java.util.zip.ZipOutputStream
  * It is written for the HTML file that Archive of Our Own gives from a work's Download button
  * (a preface, then every chapter under an h2 heading, then an afterword), and it also copes with
  * plain HTML pages: anything with headings is split at them, anything without becomes one chapter.
- * AO3's markup was written from memory of its download template, so every step has a fallback.
+ * The AO3 handling follows the archive's own open-source download template (otwarchive,
+ * app/views/downloads): chapters of a multi-chapter work each start with a "meta group" block
+ * holding the chapter heading, and a one-chapter work has a single hidden heading. Every step
+ * still has a fallback for files that do not match.
  */
 object HtmlBookConverter {
-    data class Result(val title: String, val author: String, val chapterCount: Int)
+    /** [details] is set for an AO3 download: its tags, series and numbers (see [WorkDetails]). */
+    data class Result(val title: String, val author: String, val chapterCount: Int, val details: WorkDetails? = null)
 
     private val DOT_ALL_I = setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     private val SCRIPT_OR_STYLE = Regex("""<(script|style)\b[^>]*>.*?</\1\s*>""", DOT_ALL_I)
@@ -30,6 +34,17 @@ object HtmlBookConverter {
     private val CHAPTERS_START = Regex("""<div\b[^>]*id\s*=\s*["']chapters["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val AFTERWORD_START = Regex("""<div\b[^>]*id\s*=\s*["']afterword["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val H2 = Regex("""<h2\b[^>]*>(.*?)</h2\s*>""", DOT_ALL_I)
+    // AO3: the heading that opens each chapter of a multi-chapter work. Headings an author wrote
+    // inside the story text are not chapter breaks.
+    private val AO3_CHAPTER_HEADING = Regex(
+        """<div\b[^>]*class\s*=\s*["'][^"']*\bmeta\b[^"']*["'][^>]*>\s*<h2\b[^>]*>(.*?)</h2\s*>""",
+        DOT_ALL_I
+    )
+    // AO3: the hidden heading above the text of a one-chapter work
+    private val AO3_LEADING_HEADING = Regex(
+        """^\s*<h2\b[^>]*class\s*=\s*["'][^"']*toc-heading[^"']*["'][^>]*>(.*?)</h2\s*>""",
+        DOT_ALL_I
+    )
     private val H1_OR_H2 = Regex("""<h[12]\b[^>]*>(.*?)</h[12]\s*>""", DOT_ALL_I)
     private val LINE_BREAK = Regex("""<(?:br|hr)\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val TRAILING_OPEN_DIV = Regex("""<div\b[^>]*>\s*$""", RegexOption.IGNORE_CASE)
@@ -74,7 +89,8 @@ object HtmlBookConverter {
         require(chapters.isNotEmpty()) { "No readable text was found in that HTML file." }
 
         writeEpub(out, title, author, summary, chapters)
-        return Result(title, author, chapters.size)
+        val details = if (isAo3Layout) runCatching { WorkDetails.parse(html) }.getOrNull() else null
+        return Result(title, author, chapters.size, details)
     }
 
     private fun splitChapters(cleaned: String, bookTitle: String): List<Chapter> {
@@ -88,9 +104,22 @@ object HtmlBookConverter {
             BODY.find(cleaned)?.groupValues?.get(1) ?: cleaned
         }
 
-        val headingRegex = if (isAo3Layout) H2 else H1_OR_H2
-        val headings = headingRegex.findAll(region).toList()
         val out = ArrayList<Chapter>()
+        var headings = emptyList<MatchResult>()
+        var ao3Region = region
+        if (isAo3Layout) {
+            headings = AO3_CHAPTER_HEADING.findAll(region).toList()
+            if (headings.isEmpty()) {
+                // a one-chapter work: its hidden heading repeats the title and is not read out
+                val lead = AO3_LEADING_HEADING.find(region)
+                if (lead != null) ao3Region = region.substring(lead.range.last + 1)
+                // an author's own headings inside the text stay part of the one chapter
+                if (lead != null || !H2.containsMatchIn(region)) headings = emptyList()
+                else headings = H2.findAll(region).toList()   // an AO3-like page that follows neither layout
+            }
+        } else {
+            headings = H1_OR_H2.findAll(region).toList()
+        }
 
         fun add(title: String, rawHtml: String) {
             var body = rawHtml
@@ -107,7 +136,7 @@ object HtmlBookConverter {
         }
 
         if (headings.isEmpty()) {
-            add(bookTitle, region)
+            add(bookTitle, ao3Region)
             return out
         }
         // text before the first heading is kept only if it is more than a line or two

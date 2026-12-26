@@ -73,11 +73,23 @@ class VoiceReadRepository(
         val epub = File(booksDir, "html_${UUID.randomUUID().toString().take(8)}.epub")
         try {
             val converted = com.voiceread.book.HtmlBookConverter.convertToEpub(html, epub, fallbackTitle)
-            importBookFromLocalFile(epub, converted.title)
+            val book = importBookFromLocalFile(epub, converted.title)
+            rememberWorkDetails(book.id, converted.details)
+            book
         } catch (t: Throwable) {
             epub.delete()
             throw t
         }
+    }
+
+    /**
+     * English fork: keeps what an AO3 download says about the work (tags, series, counts) for the
+     * bookshelf, and the work's number so "Check for new chapters" knows where it came from.
+     */
+    private fun rememberWorkDetails(bookId: String, details: com.voiceread.book.WorkDetails?) {
+        if (details == null) return
+        WorkDetailsStore.of(context).put(bookId, details)
+        if (details.workId.isNotBlank()) Ao3Sources.of(context).remember(bookId, details.workId)
     }
 
     /**
@@ -95,7 +107,9 @@ class VoiceReadRepository(
             val newFile = File(booksDir, "html_${UUID.randomUUID().toString().take(8)}.epub")
             var switched = false
             try {
-                com.voiceread.book.HtmlBookConverter.convertToEpub(html, newFile, book.title)
+                val converted = com.voiceread.book.HtmlBookConverter.convertToEpub(html, newFile, book.title)
+                // tags, counts and "complete" can change even when no chapter did
+                rememberWorkDetails(bookId, converted.details)
                 val indexed = EpubChapterLoader.index(newFile, book.title)
                 require(indexed.chapters.isNotEmpty()) { "The downloaded work has no chapters, so the book was left as it is." }
                 val summary = com.voiceread.book.BookUpdateSummary.compare(

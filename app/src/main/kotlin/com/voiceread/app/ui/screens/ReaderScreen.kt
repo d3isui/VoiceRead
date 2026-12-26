@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -76,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import com.voiceread.app.data.BookChapterEntity
 import com.voiceread.app.data.BookCharacterEntity
 import com.voiceread.app.data.BookEntity
+import com.voiceread.app.data.WorkDetailsStore
 import com.voiceread.app.service.ModelDownloadManager
 import com.voiceread.app.service.PlaybackUiState
 import com.voiceread.app.service.PronunciationStore
@@ -85,6 +87,7 @@ import com.voiceread.app.ui.theme.LocalVoiceReadColors
 import com.voiceread.app.ui.theme.ReaderThemeMode
 import com.voiceread.book.PronunciationRule
 import com.voiceread.book.PronunciationRules
+import com.voiceread.book.SeriesShelf
 import com.voiceread.cast.ScriptLine
 import com.voiceread.tts.DspPreset
 
@@ -123,7 +126,9 @@ fun ReaderScreen(
     // English fork: whole-book caching for offline listening
     bookAudioBytes: Long = 0L,
     onToggleBookCache: () -> Unit = {},
-    onDeleteBookAudio: () -> Unit = {}
+    onDeleteBookAudio: () -> Unit = {},
+    // English fork: opens another book of the library (the next part of a series)
+    onOpenBook: (bookId: String) -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
     val haptics = LocalHapticFeedback.current
@@ -396,6 +401,10 @@ fun ReaderScreen(
                                         Text("Next →", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                                     }
                                 }
+                            }
+                            // English fork: at the end of the last chapter, what comes next in the series
+                            if (currentChapterIndex + 1 >= chapters.size) {
+                                NextInSeriesCard(bookId = book.id, onOpenBook = onOpenBook)
                             }
                             Spacer(Modifier.height(28.dp))
                         }
@@ -819,6 +828,57 @@ fun ReaderScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * English fork: shown under the last chapter of a work that belongs to an AO3 series. When the
+ * next part is already in the library it opens that book; otherwise it opens the series on AO3 in
+ * the browser, where the reader can see whether the part exists and download it. The app does not
+ * fetch it.
+ */
+@Composable
+private fun NextInSeriesCard(bookId: String, onOpenBook: (String) -> Unit) {
+    val colors = LocalVoiceReadColors.current
+    val context = LocalContext.current
+    val allDetails by remember { WorkDetailsStore.of(context) }.state.collectAsState()
+    val next = remember(allDetails, bookId) { SeriesShelf.next(allDetails, bookId) } ?: return
+    val uriHandler = LocalUriHandler.current
+    val nextBookId = next.bookId
+
+    Spacer(Modifier.height(18.dp))
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceElevated,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp)) {
+            Text(
+                text = "Next in “${next.seriesName}”",
+                color = colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (nextBookId != null) {
+                Text(
+                    text = "Part ${next.part}: ${next.title}",
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TextButton(onClick = { onOpenBook(nextBookId) }) { Text("Continue with part ${next.part}") }
+            } else {
+                Text(
+                    text = "Part ${next.part} isn't in your library. The series page on AO3 shows whether it has been posted.",
+                    color = colors.textSecondary,
+                    fontSize = 12.5.sp
+                )
+                TextButton(onClick = { runCatching { uriHandler.openUri(next.url) } }) { Text("Open series on AO3") }
             }
         }
     }

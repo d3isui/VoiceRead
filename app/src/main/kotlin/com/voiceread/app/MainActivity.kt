@@ -881,6 +881,7 @@ class MainActivity : ComponentActivity() {
                                         com.voiceread.app.service.PronunciationStore.of(this@MainActivity).deleteBook(book.id)
                                     }
                                     com.voiceread.app.data.Ao3Sources.of(this@MainActivity).forget(book.id)
+                                    com.voiceread.app.data.WorkDetailsStore.of(this@MainActivity).remove(book.id)
                                     emitMessage("Removed “${book.title}” from your library")
                                 }
                             },
@@ -1422,6 +1423,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             },
+            onOpenBook = { nextBookId -> subRouteState.value = SubRoute.Reader(nextBookId) },
             bookAudioBytes = bookAudioBytes,
             onToggleBookCache = {
                 val cachingThisBook = playbackState.isPrecaching && playbackState.precacheWholeBook &&
