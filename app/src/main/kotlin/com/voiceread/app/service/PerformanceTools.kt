@@ -23,7 +23,9 @@ import java.util.Locale
 data class PerfSettingsState(
     val threads: Int = 0,
     val useTranscript: Boolean = true,
-    val smeEnabled: Boolean = true
+    val smeEnabled: Boolean = true,
+    /** Save cached speech compressed (about a twelfth of the size). Off keeps plain WAV. */
+    val compressAudio: Boolean = true
 )
 
 class PerfSettings private constructor(context: Context) {
@@ -34,7 +36,8 @@ class PerfSettings private constructor(context: Context) {
         PerfSettingsState(
             threads = prefs.getInt(KEY_THREADS, 0).takeIf { it in THREAD_CHOICES } ?: 0,
             useTranscript = prefs.getBoolean(KEY_TRANSCRIPT, true),
-            smeEnabled = prefs.getBoolean(KEY_SME, true)
+            smeEnabled = prefs.getBoolean(KEY_SME, true),
+            compressAudio = prefs.getBoolean(KEY_COMPRESS, true)
         )
     )
     val state: StateFlow<PerfSettingsState> = _state.asStateFlow()
@@ -64,6 +67,12 @@ class PerfSettings private constructor(context: Context) {
         PerfLog.add("Setting: SME kernels = ${if (enabled) "auto" else "off"}")
     }
 
+    fun setCompressAudio(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_COMPRESS, enabled).apply()
+        _state.value = _state.value.copy(compressAudio = enabled)
+        PerfLog.add("Setting: compress saved audio = ${if (enabled) "on" else "off"}")
+    }
+
     /**
      * The speech engine runs in its own process, which reads this file each time it loads a model.
      * A setting therefore takes effect the next time the engine starts.
@@ -81,6 +90,7 @@ class PerfSettings private constructor(context: Context) {
         private const val KEY_THREADS = "engine_threads"
         private const val KEY_TRANSCRIPT = "use_transcript"
         private const val KEY_SME = "sme_enabled"
+        private const val KEY_COMPRESS = "compress_audio"
 
         /** 0 means automatic. */
         val THREAD_CHOICES = listOf(0, 2, 4, 6, 8)

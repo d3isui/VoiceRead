@@ -35,6 +35,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
@@ -52,7 +53,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.voiceread.app.VoiceReadApp
 import com.voiceread.app.service.ModelDownloadManager
+import com.voiceread.app.service.OpusLineAudioCodec
 import com.voiceread.app.service.ModelPackCategory
 import com.voiceread.app.service.CompanionSettings
 import com.voiceread.app.service.ModelPackUiState
@@ -208,6 +211,11 @@ fun ModelHubScreen(
                 ttsProcessAlive = ttsProcessAlive,
                 onRestartEngine = onReleaseTtsMemory
             )
+        }
+
+        // English fork: compressed storage for cached speech
+        item {
+            SavedAudioCard(audioCacheBytes = audioCacheBytes)
         }
 
         // English fork: speed options and timing log
@@ -536,6 +544,90 @@ private fun PcCompanionCard(
 
 private const val EDITOR_CLOSED = -2
 private const val EDITOR_NEW = -1
+
+/**
+ * English fork: how cached speech is stored. New audio is compressed (Opus) when the switch is on;
+ * audio saved before that, or while it was off, can be compressed in one go.
+ */
+@Composable
+private fun SavedAudioCard(audioCacheBytes: Long) {
+    val colors = LocalVoiceReadColors.current
+    val context = LocalContext.current
+    val settings = remember { PerfSettings.of(context) }
+    val state by settings.state.collectAsState()
+    val cache = remember { (context.applicationContext as VoiceReadApp).audioCache }
+    val scope = rememberCoroutineScope()
+    val codecWorks = remember { OpusLineAudioCodec.available }
+    var plainBytes by remember { mutableStateOf(0L) }
+    var working by remember { mutableStateOf(false) }
+    var keepGoing by remember { mutableStateOf(true) }
+    var progress by remember { mutableStateOf("") }
+    var outcome by remember { mutableStateOf("") }
+
+    // recounted when the amount of saved audio changes, and after a compression run
+    LaunchedEffect(audioCacheBytes, working) {
+        if (!working) plainBytes = withContext(Dispatchers.IO) { cache.uncompressedBytes() }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        border = BorderStroke(0.75.dp, colors.hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text("Saved audio", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            if (!codecWorks) {
+                Text(
+                    "Compression is not available on this device, so audio is saved as plain WAV (about 170 MB per hour).",
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp
+                )
+            } else {
+                PerfSwitchRow(
+                    title = "Compress saved audio",
+                    detail = "About 15 MB per hour instead of 170 MB. Applies to audio made from now on.",
+                    checked = state.compressAudio,
+                    onChange = { settings.setCompressAudio(it) }
+                )
+                if (plainBytes > 0L || working) {
+                    Text(
+                        if (working) "Compressing… $progress" else "${formatMegabytes(plainBytes)} of saved audio is not compressed yet.",
+                        color = colors.textPrimary,
+                        fontSize = 12.5.sp
+                    )
+                    TextButton(
+                        onClick = {
+                            if (working) {
+                                keepGoing = false
+                            } else {
+                                working = true
+                                keepGoing = true
+                                progress = ""
+                                outcome = ""
+                                scope.launch {
+                                    val freed = withContext(Dispatchers.IO) {
+                                        cache.compressExisting({ keepGoing }) { done, total -> progress = "$done of $total lines" }
+                                    }
+                                    outcome = "Freed ${formatMegabytes(freed)}."
+                                    working = false
+                                }
+                            }
+                        }
+                    ) { Text(if (working) "Stop" else "Compress it now") }
+                }
+                if (outcome.isNotBlank() && !working) {
+                    Text(outcome, color = colors.textSecondary, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+private fun formatMegabytes(bytes: Long): String {
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1024.0) String.format(java.util.Locale.US, "%.1f GB", mb / 1024.0) else String.format(java.util.Locale.US, "%.0f MB", mb)
+}
 
 /**
  * English fork: speed options for the Qwen3 engine and a log of how long each line took.

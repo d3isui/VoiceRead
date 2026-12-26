@@ -27,6 +27,18 @@ data class LineAudioKey(
     val speakerId: Int = 0
 )
 
+/**
+ * English fork: turns one line of speech into a compressed file and back (Opus, see OpusCodec).
+ * The cache works without one, and falls back to plain WAV whenever [encode] gives null.
+ */
+interface LineAudioCodec {
+    /** False when compression cannot be used on this device. */
+    val available: Boolean
+    fun encode(pcm: FloatArray, sampleRate: Int): ByteArray?
+    /** The audio and its sample rate, or null when [bytes] is not a complete compressed line. */
+    fun decode(bytes: ByteArray): Pair<FloatArray, Int>?
+}
+
 data class CachedLineAudio(
     val pcm: FloatArray,
     val sampleRate: Int
@@ -45,6 +57,14 @@ class ChapterAudioCacheManager(
     private val evictTargetBytes: Long = EVICT_TARGET_BYTES
 ) {
     constructor(context: Context) : this(File(context.filesDir, "audio_cache").apply { mkdirs() })
+
+    /** English fork: set once at start-up. Without it every line is saved as WAV. */
+    @Volatile
+    var codec: LineAudioCodec? = null
+
+    /** English fork: the "Compress saved audio" setting. */
+    @Volatile
+    var compressNewAudio: () -> Boolean = { true }
 
     companion object {
         private const val TAG = "VoiceReadAudioCache"
@@ -65,6 +85,13 @@ class ChapterAudioCacheManager(
 
         /** English fork: stop saving whole books when the phone has less free space than this. */
         const val MIN_FREE_BYTES = 300L * 1024L * 1024L
+
+        // English fork: a line is saved either as WAV or, compressed, under the same name with this ending
+        private const val WAV_SUFFIX = ".wav"
+        private const val PACKED_SUFFIX = ".vro"
+        private const val PACKED_HEADER_BYTES = 20L
+
+        private fun isAudioFile(name: String) = name.endsWith(WAV_SUFFIX) || name.endsWith(PACKED_SUFFIX)
     }
 
     init {
@@ -96,12 +123,19 @@ class ChapterAudioCacheManager(
     private fun pcTwin(key: LineAudioKey): LineAudioKey? =
         if (key.tierTag in PHONE_QWEN_TIERS) key.copy(tierTag = PC_TIER, modelVersion = PC_MODEL_VERSION) else null
 
-    private fun cachedFileFor(key: LineAudioKey): File? {
-        val own = fileFor(key)
-        if (own.isFile && own.length() > 44L) return own
-        val twin = pcTwin(key)?.let { fileFor(it) } ?: return null
-        return if (twin.isFile && twin.length() > 44L) twin else null
+    /** English fork: where the compressed form of a line lives: beside the WAV, same name, other ending. */
+    private fun packedFileFor(wav: File): File = File(wav.parentFile, wav.name.removeSuffix(WAV_SUFFIX) + PACKED_SUFFIX)
+
+    /** The saved file for exactly this key, compressed or not. */
+    private fun storedFileFor(key: LineAudioKey): File? {
+        val wav = fileFor(key)
+        val packed = packedFileFor(wav)
+        if (packed.isFile && packed.length() > PACKED_HEADER_BYTES) return packed
+        return if (wav.isFile && wav.length() > 44L) wav else null
     }
+
+    private fun cachedFileFor(key: LineAudioKey): File? =
+        storedFileFor(key) ?: pcTwin(key)?.let { storedFileFor(it) }
 
     fun isCached(key: LineAudioKey): Boolean = cachedFileFor(key) != null
 
@@ -128,7 +162,7 @@ class ChapterAudioCacheManager(
         val dir = bookDir(bookId)
         if (!dir.isDirectory) return 0L
         var total = 0L
-        dir.walkTopDown().forEach { f -> if (f.isFile && f.name.endsWith(".wav")) total += f.length() }
+        dir.walkTopDown().forEach { f -> if (f.isFile && isAudioFile(f.name)) total += f.length() }
         return total
     }
 
@@ -155,49 +189,64 @@ class ChapterAudioCacheManager(
                 f.setLastModified(now)
             }
             val bytes = BufferedInputStream(FileInputStream(f)).use { it.readBytes() }
-            if (bytes.size <= 44) return null
-            val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-
-            var sampleRate = DEFAULT_SAMPLE_RATE
-            var dataOff = 44
-            var dataLen = bytes.size - 44
-
-            // 标准 RIFF/WAVE 解析，提取真实采样率与 data 块偏移
-            if (bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
-                bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()
-            ) {
-                var pos = 12
-                while (pos + 8 <= bytes.size) {
-                    val id = String(bytes, pos, 4, Charsets.US_ASCII)
-                    val sz = bb.getInt(pos + 4).coerceAtLeast(0)
-                    val body = pos + 8
-                    if (id == "fmt " && body + 16 <= bytes.size) {
-                        val parsedSr = bb.getInt(body + 4)
-                        if (parsedSr in 8000..96000) {
-                            sampleRate = parsedSr
-                        }
-                    } else if (id == "data") {
-                        dataOff = body
-                        dataLen = minOf(sz, bytes.size - body).coerceAtLeast(0)
-                        break
-                    }
-                    pos = body + sz + (sz and 1)
+            if (f.name.endsWith(PACKED_SUFFIX)) {
+                val c = codec
+                val decoded = c?.decode(bytes)
+                if (decoded == null) {
+                    // a damaged file is removed so the line is simply made again; if compression has
+                    // stopped working on this device the files are left alone
+                    if (c != null && c.available) f.delete()
+                    return null
                 }
+                return CachedLineAudio(pcm = decoded.first, sampleRate = decoded.second)
             }
-
-            val sampleCount = dataLen / 2
-            if (sampleCount <= 0) return null
-            val out = FloatArray(sampleCount)
-            var p = dataOff
-            for (i in 0 until sampleCount) {
-                val lo = bytes[p].toInt() and 0xFF
-                val hi = bytes[p + 1].toInt()
-                val s = ((hi shl 8) or lo).toShort()
-                out[i] = s / 32768f
-                p += 2
-            }
-            CachedLineAudio(pcm = out, sampleRate = sampleRate)
+            parseWav(bytes)
         }.getOrNull()
+    }
+
+    private fun parseWav(bytes: ByteArray): CachedLineAudio? {
+        if (bytes.size <= 44) return null
+        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        var sampleRate = DEFAULT_SAMPLE_RATE
+        var dataOff = 44
+        var dataLen = bytes.size - 44
+
+        // 标准 RIFF/WAVE 解析，提取真实采样率与 data 块偏移
+        if (bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()
+        ) {
+            var pos = 12
+            while (pos + 8 <= bytes.size) {
+                val id = String(bytes, pos, 4, Charsets.US_ASCII)
+                val sz = bb.getInt(pos + 4).coerceAtLeast(0)
+                val body = pos + 8
+                if (id == "fmt " && body + 16 <= bytes.size) {
+                    val parsedSr = bb.getInt(body + 4)
+                    if (parsedSr in 8000..96000) {
+                        sampleRate = parsedSr
+                    }
+                } else if (id == "data") {
+                    dataOff = body
+                    dataLen = minOf(sz, bytes.size - body).coerceAtLeast(0)
+                    break
+                }
+                pos = body + sz + (sz and 1)
+            }
+        }
+
+        val sampleCount = dataLen / 2
+        if (sampleCount <= 0) return null
+        val out = FloatArray(sampleCount)
+        var p = dataOff
+        for (i in 0 until sampleCount) {
+            val lo = bytes[p].toInt() and 0xFF
+            val hi = bytes[p + 1].toInt()
+            val s = ((hi shl 8) or lo).toShort()
+            out[i] = s / 32768f
+            p += 2
+        }
+        return CachedLineAudio(pcm = out, sampleRate = sampleRate)
     }
 
     fun readLinePcm(key: LineAudioKey): FloatArray? = readLineAudio(key)?.pcm
@@ -205,10 +254,25 @@ class ChapterAudioCacheManager(
     fun writeLinePcm(key: LineAudioKey, pcm: FloatArray, sampleRate: Int = DEFAULT_SAMPLE_RATE) {
         if (pcm.isEmpty()) return
         val safeSr = sampleRate.takeIf { it in 8000..96000 } ?: DEFAULT_SAMPLE_RATE
-        val dst = fileFor(key)
-        dst.parentFile?.mkdirs()
+        val wavFile = fileFor(key)
+        wavFile.parentFile?.mkdirs()
+        // English fork: compressed when the setting is on and the codec works here, otherwise WAV as before
+        val packed = if (compressNewAudio()) runCatching { codec?.encode(pcm, safeSr) }.getOrNull() else null
+        val dst = if (packed != null) packedFileFor(wavFile) else wavFile
+        val other = if (packed != null) wavFile else packedFileFor(wavFile)
         val tmp = File(dst.parentFile, dst.name + ".tmp")
         try {
+            if (packed != null) {
+                FileOutputStream(tmp).use { it.write(packed) }
+                if (dst.exists()) dst.delete()
+                if (!tmp.renameTo(dst)) {
+                    tmp.delete()
+                    return
+                }
+                other.delete()
+                afterWrite()
+                return
+            }
             val dataBytes = pcm.size * 2
             val header = buildWavHeader16Mono(dataBytes, safeSr)
             val payload = ByteArray(dataBytes)
@@ -230,23 +294,78 @@ class ChapterAudioCacheManager(
                 tmp.delete()
                 return
             }
-            _revision.value = _revision.value + 1
-            writesSinceLruCheck++
-            if (writesSinceLruCheck >= 16) {
-                writesSinceLruCheck = 0
-                evictLruIfNeeded()
-            }
+            other.delete()
+            afterWrite()
         } catch (t: Throwable) {
             runCatching { Log.w(TAG, "writeLinePcm failed: ${t.message}") }
             runCatching { tmp.delete() }
         }
     }
 
+    private fun afterWrite() {
+        _revision.value = _revision.value + 1
+        writesSinceLruCheck++
+        if (writesSinceLruCheck >= 16) {
+            writesSinceLruCheck = 0
+            evictLruIfNeeded()
+        }
+    }
+
+    /** English fork: how much saved audio is still uncompressed WAV. */
+    fun uncompressedBytes(): Long {
+        if (!cacheRoot.isDirectory) return 0L
+        var total = 0L
+        cacheRoot.walkTopDown().forEach { f -> if (f.isFile && f.name.endsWith(WAV_SUFFIX)) total += f.length() }
+        return total
+    }
+
+    /**
+     * English fork: compresses the audio that was saved as WAV. Each line is checked by decoding it
+     * again before its WAV is removed, so a line is never left without a playable file. Returns the
+     * bytes freed. [keepGoing] is asked before every line; [onProgress] gets (lines done, lines in all).
+     */
+    fun compressExisting(keepGoing: () -> Boolean, onProgress: (Int, Int) -> Unit): Long {
+        val c = codec ?: return 0L
+        if (!c.available || !cacheRoot.isDirectory) return 0L
+        val wavs = cacheRoot.walkTopDown().filter { it.isFile && it.name.endsWith(WAV_SUFFIX) }.toList()
+        var freed = 0L
+        var done = 0
+        for (wav in wavs) {
+            if (!keepGoing()) break
+            runCatching {
+                val before = wav.length()
+                val stamp = wav.lastModified()
+                val audio = readWavFile(wav) ?: return@runCatching
+                val packed = c.encode(audio.pcm, audio.sampleRate) ?: return@runCatching
+                val check = c.decode(packed)
+                if (check == null || check.first.size != audio.pcm.size || check.second != audio.sampleRate) return@runCatching
+                val dst = packedFileFor(wav)
+                val tmp = File(dst.parentFile, dst.name + ".tmp")
+                FileOutputStream(tmp).use { it.write(packed) }
+                if (dst.exists()) dst.delete()
+                if (!tmp.renameTo(dst)) {
+                    tmp.delete()
+                    return@runCatching
+                }
+                dst.setLastModified(stamp)   // keeps its place in the oldest-first clean-up
+                if (wav.delete()) freed += before - dst.length()
+            }
+            done++
+            if (done % 10 == 0 || done == wavs.size) onProgress(done, wavs.size)
+        }
+        if (freed != 0L) _revision.value = _revision.value + 1
+        return freed
+    }
+
+    private fun readWavFile(f: File): CachedLineAudio? = runCatching {
+        parseWav(BufferedInputStream(FileInputStream(f)).use { it.readBytes() })
+    }.getOrNull()
+
     fun totalCacheBytes(): Long {
         if (!cacheRoot.exists()) return 0L
         var total = 0L
         cacheRoot.walkTopDown().forEach { f ->
-            if (f.isFile && f.name.endsWith(".wav")) {
+            if (f.isFile && isAudioFile(f.name)) {
                 total += f.length()
             }
         }
@@ -271,7 +390,7 @@ class ChapterAudioCacheManager(
                 if (f.isFile) {
                     if (f.name.endsWith(".tmp")) {
                         f.delete()
-                    } else if (f.name.endsWith(".wav")) {
+                    } else if (isAudioFile(f.name)) {
                         files.add(f)
                         total += f.length()
                     }

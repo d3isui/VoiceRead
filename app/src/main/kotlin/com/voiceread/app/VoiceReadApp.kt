@@ -25,6 +25,10 @@ class VoiceReadApp : Application() {
         repository = VoiceReadRepository(this, database)
         modelManager = ModelDownloadManager(this)
         audioCache = ChapterAudioCacheManager(this)
+        // English fork: cached speech is stored compressed when the setting is on and the codec works here
+        audioCache.codec = com.voiceread.app.service.OpusLineAudioCodec
+        val perfSettings = com.voiceread.app.service.PerfSettings.of(this)
+        audioCache.compressNewAudio = { perfSettings.state.value.compressAudio }
         playbackController = TtsPlaybackController(
             context = this,
             modelManager = modelManager,

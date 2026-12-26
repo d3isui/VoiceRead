@@ -86,3 +86,34 @@ endif()
 if(TARGET ggml-vulkan)
     target_link_libraries(qwentts_jni PRIVATE ggml-vulkan)
 endif()
+
+# ---------------------------------------------------------------------------
+# English fork: Opus, for compressed storage of cached speech (vro_codec.h).
+# Its own small library, so the app's main process can use it without loading
+# the speech engine. The source is the official 1.4 release, checked by hash.
+# ---------------------------------------------------------------------------
+include(FetchContent)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)  # the static Opus library is linked into a shared one
+set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+if(NOT DEFINED VOICEREAD_OPUS_URL)
+    set(VOICEREAD_OPUS_URL "https://github.com/xiph/opus/releases/download/v1.4/opus-1.4.tar.gz")
+endif()
+FetchContent_Declare(voiceread_opus_src
+    URL "${VOICEREAD_OPUS_URL}"
+    URL_HASH SHA256=c9b32b4253be5ae63d1ff16eea06b94b5f0f2951b7a02aceef58e3a3ce49c51f
+)
+FetchContent_GetProperties(voiceread_opus_src)
+if(NOT voiceread_opus_src_POPULATED)
+    FetchContent_Populate(voiceread_opus_src)
+    add_subdirectory("${voiceread_opus_src_SOURCE_DIR}" "${voiceread_opus_src_BINARY_DIR}" EXCLUDE_FROM_ALL)
+endif()
+
+add_library(voiceread_opus SHARED opus_jni.cpp)
+target_compile_options(voiceread_opus PRIVATE -O2 -fvisibility=hidden -ffunction-sections -fdata-sections)
+target_link_options(voiceread_opus PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+target_link_libraries(voiceread_opus PRIVATE opus)
+
