@@ -16,7 +16,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
-enum class ModelPackCategory { TTS_CORE, AUDIO_PURIFY, ASR_ICL, AI_DIRECTOR }
+enum class ModelPackCategory { TTS_CORE, AUDIO_PURIFY, ASR_ICL }
 
 data class ModelFileSpec(
     val relativePath: String,
@@ -114,6 +114,15 @@ class ModelDownloadManager(context: Context) {
     private val companionSettings = CompanionSettings.of(context)
     val modelsRoot = File(context.filesDir, "models").apply { mkdirs() }
 
+    init {
+        // English fork: the phone-side "AI director" never had code behind it and is gone; the director
+        // now runs on the PC companion. Free the 400 MB its model took on phones that downloaded it.
+        val leftover = File(modelsRoot, "director")
+        if (leftover.exists()) {
+            Thread { runCatching { leftover.deleteRecursively() } }.start()
+        }
+    }
+
     private val _packs = MutableStateFlow(buildInitialPacks())
     val packs: StateFlow<List<ModelPackUiState>> = _packs.asStateFlow()
 
@@ -146,7 +155,6 @@ class ModelDownloadManager(context: Context) {
     fun sileroVadFile(): File = File(modelsRoot, "purify/silero_vad.onnx")
     fun senseVoiceModelFile(): File = File(modelsRoot, "asr/model.int8.onnx")
     fun senseVoiceTokensFile(): File = File(modelsRoot, "asr/tokens.txt")
-    fun directorLlmFile(): File = File(modelsRoot, "director/Qwen3-0.6B-Q4_K_M.gguf")
 
     fun isBertCustomVitsReady(): Boolean {
         val dir = customVitsModelDir()
@@ -233,7 +241,6 @@ class ModelDownloadManager(context: Context) {
 
     fun isTtsCoreReady(): Boolean =
         companionSettings.state.value.isUsable || isCustomVitsReady() || is17bReady() || is06bReady()
-    fun isDirectorReady(): Boolean = directorLlmFile().isFile
 
     private fun isPackDownloaded(pack: ModelPackUiState): Boolean {
         if (pack.id == PACK_TTS_CUSTOM_VITS) return isCustomVitsReady()
@@ -643,23 +650,6 @@ class ModelDownloadManager(context: Context) {
                         primaryUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
                         mirrorUrl = "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
                         approxSizeMb = 0.3f
-                    )
-                )
-            ),
-            ModelPackUiState(
-                id = "director_qwen3_06b",
-                title = "Local AI director (not used yet)",
-                subtitle = "Qwen3-0.6B-Instruct (Q4_K_M) · this version of the app has no code that runs it, so it does nothing. Safe to delete.",
-                category = ModelPackCategory.AI_DIRECTOR,
-                sizeLabel = "~400 MB",
-                isRequired = false,
-                isDownloaded = false,
-                files = listOf(
-                    ModelFileSpec(
-                        relativePath = "director/Qwen3-0.6B-Q4_K_M.gguf",
-                        primaryUrl = "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
-                        mirrorUrl = "https://hf-mirror.com/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf",
-                        approxSizeMb = 400f
                     )
                 )
             )

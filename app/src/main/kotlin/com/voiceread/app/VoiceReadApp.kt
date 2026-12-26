@@ -18,12 +18,15 @@ class VoiceReadApp : Application() {
         private set
     lateinit var playbackController: TtsPlaybackController
         private set
+    lateinit var directorRunner: com.voiceread.app.service.DirectorRunner
+        private set
 
     override fun onCreate() {
         super.onCreate()
         database = AppDatabase.get(this)
         repository = VoiceReadRepository(this, database)
         modelManager = ModelDownloadManager(this)
+        directorRunner = com.voiceread.app.service.DirectorRunner(this, repository)
         audioCache = ChapterAudioCacheManager(this)
         // English fork: cached speech is stored compressed when the setting is on and the codec works here
         audioCache.codec = com.voiceread.app.service.OpusLineAudioCodec

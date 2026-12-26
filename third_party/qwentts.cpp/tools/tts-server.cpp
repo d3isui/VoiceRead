@@ -43,6 +43,9 @@ static std::unordered_map<std::string, voice_entry> g_voices;
 // served by the voice_design talker given with --design-model, which is loaded
 // for the one request and released again so it costs no memory in between.
 static const char * const DESIGN_MODEL_ID = "voice-design";
+// Listed when a language model server on this machine answers chat requests
+// passed on by POST /v1/chat/completions (see --director-port).
+static const char * const DIRECTOR_MODEL_ID = "director";
 static std::mutex         g_design_mutex;
 
 // Sampling overrides ride straight into the ABI, each field driving its own
@@ -130,6 +133,9 @@ static void print_usage(const char * prog) {
             "  --name <label>          Name given to phones that find this server (default: the host name)\n"
             "  --web-root <dir>        Serve the web page in this folder at / (its files need no pairing code;\n"
             "                          the API under /v1/ still does)\n"
+            "  --director-port <n>     Pass POST /v1/chat/completions to a language model server (llama-server)\n"
+            "                          on 127.0.0.1:<n>; its bearer token, if it wants one, comes from the\n"
+            "                          TTS_DIRECTOR_KEY environment variable\n"
             "  --lang <name>           Language label when a request omits one (default: auto)\n"
             "  --max-batch <n>         Concurrent requests batched on the GPU (default: 1)\n"
             "  --no-fa                 Disable flash attention\n"
@@ -189,6 +195,8 @@ int main(int argc, char ** argv) {
             cfg.name = argv[++i];
         } else if (!std::strcmp(arg, "--web-root") && i + 1 < argc) {
             cfg.web_root = argv[++i];
+        } else if (!std::strcmp(arg, "--director-port") && i + 1 < argc) {
+            cfg.director_port = atoi(argv[++i]);
         } else if (!std::strcmp(arg, "--lang") && i + 1 < argc) {
             lang = argv[++i];
         } else if (!std::strcmp(arg, "--no-fa")) {
@@ -254,6 +262,17 @@ int main(int argc, char ** argv) {
         be.extra_model_ids.push_back(DESIGN_MODEL_ID);
         fprintf(stderr, "[Server] voice design available on request (%s, device %s)\n", basename_of(design_path).c_str(),
                 design_device);
+    }
+    if (cfg.director_port > 0) {
+        if (cfg.director_port > 65535) {
+            fprintf(stderr, "[Server] FATAL: --director-port must be a port number\n");
+            return 1;
+        }
+        be.extra_model_ids.push_back(DIRECTOR_MODEL_ID);
+        const char * director_key = std::getenv("TTS_DIRECTOR_KEY");
+        if (director_key && *director_key) {
+            cfg.director_key = director_key;
+        }
     }
 
     // Voice design: "model": "voice-design" plus "instructions" describing the

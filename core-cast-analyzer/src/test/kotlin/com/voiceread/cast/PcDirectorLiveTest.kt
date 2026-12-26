@@ -1,0 +1,78 @@
+package com.voiceread.cast
+
+import com.voiceread.companion.CompanionClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+/**
+ * Measures the real PC director against the fast scanner on scenes with known speakers.
+ * Runs only when a companion with the director is up:
+ *   VOICEREAD_COMPANION_ADDRESS=127.0.0.1:8765 VOICEREAD_COMPANION_CODE=... VOICEREAD_COMPANION_DIRECTOR=1
+ *
+ * The scenes are few and written for the purpose, so the numbers show whether the director helps on
+ * the hard cases, not how it does on books in general.
+ */
+class PcDirectorLiveTest {
+    private fun fastScript(scene: DirectorScenes.Scene): Pair<List<CharacterProfile>, List<ScriptLine>> {
+        val cast = FastCastScanner.scanChapters(1) { scene.text }.characters
+        return cast to FastCastScanner.parseChapterScript(scene.paragraphs, cast, FastCastScanner.MAX_TOP_NAMED)
+    }
+
+    @Test
+    fun `the fast scanner's score on the test scenes`() {
+        var right = 0
+        var total = 0
+        for (scene in DirectorScenes.scenes) {
+            val (_, script) = fastScript(scene)
+            assertEquals(scene.speakers.size, DirectorScenes.quotations(script).size)
+            val ok = DirectorScenes.score(scene, script)
+            println("    director scenes, fast scan: $ok/${scene.speakers.size} on “${scene.name}”")
+            right += ok
+            total += scene.speakers.size
+        }
+        println("    director scenes, fast scan total: $right/$total")
+        assertTrue(total > 50)
+    }
+
+    @Test
+    fun `the real director names more speakers correctly than the fast scanner`() {
+        val address = System.getenv("VOICEREAD_COMPANION_ADDRESS")
+        assumeTrue("needs a running companion with the director", !address.isNullOrBlank() && System.getenv("VOICEREAD_COMPANION_DIRECTOR") == "1")
+        val client = CompanionClient(address!!, System.getenv("VOICEREAD_COMPANION_CODE").orEmpty())
+        assertTrue("the companion lists the director", client.canDirect())
+
+        var fastRight = 0
+        var directorRight = 0
+        var total = 0
+        var answered = 0
+        val started = System.nanoTime()
+        for (scene in DirectorScenes.scenes) {
+            val (cast, script) = fastScript(scene)
+            val t0 = System.nanoTime()
+            val direction = PcDirector.directChapter(script, cast) { request ->
+                client.direct(request.system, request.user, request.schema, request.maxTokens)
+            }
+            val seconds = (System.nanoTime() - t0) / 1_000_000_000
+            val fullCast = cast + PcDirector.castUpdate(listOf(direction.labels), cast).added
+            val directed = PcDirector.apply(script, direction.labels, fullCast, FastCastScanner.MAX_TOP_NAMED)
+            val fast = DirectorScenes.score(scene, script)
+            val director = DirectorScenes.score(scene, directed)
+            println("    director scenes, “${scene.name}”: fast scan $fast/${scene.speakers.size}, director $director/${scene.speakers.size} in $seconds s")
+            DirectorScenes.quotations(directed).forEachIndexed { i, line ->
+                val got = DirectorScenes.speakerOf(line)
+                if (!scene.matches(got, scene.speakers[i])) println("        director scenes, missed: “${line.text.take(48)}” is ${scene.speakers[i]}, director said $got")
+            }
+            fastRight += fast
+            directorRight += director
+            total += scene.speakers.size
+            answered += direction.answered
+        }
+        val seconds = (System.nanoTime() - started) / 1_000_000_000
+        println("    director scenes, total: fast scan $fastRight/$total, director $directorRight/$total (answered $answered of $total) in $seconds s")
+        assertEquals("the director answered every quotation", total, answered)
+        assertTrue("the director ($directorRight) should beat the fast scanner ($fastRight)", directorRight > fastRight)
+        assertTrue("the director should get at least three in four right, got $directorRight/$total", directorRight * 4 >= total * 3)
+    }
+}

@@ -67,18 +67,34 @@ import kotlin.math.roundToInt
  *  - 左角色（实名 + 剧情简介 + 点击改性别 + 展开看台词）↔ 右自定义声线胶囊（▶ 试听）
  *  - 点击右侧胶囊弹起「同性别置顶」底部声线抽屉 + 现场新录闭环
  */
+/** English fork: what the Characters screen shows about the PC director for this book. */
+data class DirectorPanel(
+    /** The PC that would be asked, or null when no PC is saved in the app. */
+    val pcName: String? = null,
+    val running: Boolean = false,
+    /** The director is busy with a different book. */
+    val busyElsewhere: Boolean = false,
+    val chapter: Int = 0,
+    val total: Int = 0,
+    val chaptersDone: Int = 0,
+    val chaptersTotal: Int = 0,
+    val message: String = "",
+    val failed: Boolean = false
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CastMappingScreen(
     book: BookEntity,
     characters: List<BookCharacterEntity>,
     voices: List<VoiceProfileEntity>,
-    isDirectorModelReady: Boolean,
+    director: DirectorPanel,
     playingPreviewPath: String?,
     onBack: () -> Unit,
     onTopXChanged: (Int) -> Unit,
     onModeChanged: (String) -> Unit,
-    onOpenModelHubForDirector: () -> Unit,
+    onRunDirector: (redo: Boolean) -> Unit,
+    onStopDirector: () -> Unit,
     onAutoAssignClick: () -> Unit,
     onAssignVoice: (characterId: String, voiceId: String) -> Unit,
     onToggleCharacterGender: (characterId: String, currentGender: String) -> Unit,
@@ -172,27 +188,77 @@ fun CastMappingScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val fastSelected = book.castAnalysisMode == "FAST_ZERO_MODEL"
+                            // English fork: the director runs on the PC companion; any older value reads as the fast scan
+                            val directorSelected = book.castAnalysisMode == "PC_DIRECTOR"
                             ModeTogglePill(
                                 title = "⚡ Fast scan",
-                                subtitle = "0 MB · instant",
-                                selected = fastSelected,
+                                subtitle = "On the phone · instant",
+                                selected = !directorSelected,
                                 modifier = Modifier.weight(1f),
                                 onClick = { onModeChanged("FAST_ZERO_MODEL") }
                             )
                             ModeTogglePill(
-                                title = "🎬 Local AI director",
-                                subtitle = if (isDirectorModelReady) "Ready · group scenes" else "~400 MB download",
-                                selected = !fastSelected,
+                                title = "🎬 PC director",
+                                subtitle = when {
+                                    director.pcName == null -> "Needs the PC companion"
+                                    director.chaptersDone > 0 -> "${director.chaptersDone} of ${director.chaptersTotal} chapters read"
+                                    else -> "Reads each scene on your PC"
+                                },
+                                selected = directorSelected,
                                 modifier = Modifier.weight(1f),
-                                onClick = {
-                                    if (isDirectorModelReady) {
-                                        onModeChanged("LOCAL_AI_DIRECTOR")
-                                    } else {
-                                        onOpenModelHubForDirector()
-                                    }
-                                }
+                                onClick = { onModeChanged("PC_DIRECTOR") }
                             )
+                        }
+                        if (book.castAnalysisMode == "PC_DIRECTOR") {
+                            Spacer(Modifier.height(10.dp))
+                            val pc = director.pcName
+                            val allRead = director.chaptersTotal > 0 && director.chaptersDone >= director.chaptersTotal
+                            Text(
+                                text = when {
+                                    director.running -> "Reading chapter ${director.chapter.coerceAtLeast(1)} of ${director.total.coerceAtLeast(1)} on $pc. You can leave this screen; it carries on."
+                                    director.message.isNotEmpty() -> director.message
+                                    pc == null -> "Add your PC under Models → PC companion, then come back here."
+                                    director.busyElsewhere -> "The director is busy with another book."
+                                    allRead -> "The director has read every chapter. Its speakers are used when you listen."
+                                    director.chaptersDone > 0 -> "${director.chaptersDone} of ${director.chaptersTotal} chapters read. The rest use the fast scan until they are read."
+                                    else -> "The director on $pc reads the book once and works out who says each line. Until then the fast scan is used."
+                                },
+                                color = if (director.failed && !director.running) Color(0xFFB3261E) else colors.textSecondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp
+                            )
+                            if (book.castTopX <= 1) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Voices is set to 1, so one voice reads everything. Raise it below to hear the characters.",
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                            if (director.running || (pc != null && !director.busyElsewhere)) {
+                                Spacer(Modifier.height(10.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (director.running) colors.surfaceElevated else colors.accent,
+                                    modifier = Modifier.clickable {
+                                        if (director.running) onStopDirector() else onRunDirector(allRead)
+                                    }
+                                ) {
+                                    Text(
+                                        text = when {
+                                            director.running -> "Stop"
+                                            allRead -> "Read the book again"
+                                            director.chaptersDone > 0 -> "Carry on reading"
+                                            else -> "Read this book on $pc"
+                                        },
+                                        color = if (director.running) colors.textPrimary else Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

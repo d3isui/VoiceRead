@@ -1042,18 +1042,11 @@ class MainActivity : ComponentActivity() {
                             returnToReader = route.returnToReader,
                             voices = voices,
                             playingPreviewPath = playingPreviewPath,
-                            isDirectorReady = modelPacks.firstOrNull { it.id == "director_qwen3_06b" }?.isDownloaded == true,
                             onBack = {
                                 stopPreviewAudio()
                                 subRouteState.value = if (route.returnToReader) {
                                     SubRoute.Reader(route.bookId)
                                 } else SubRoute.None
-                            },
-                            onOpenModelHubForDirector = {
-                                stopPreviewAudio()
-                                subRouteState.value = SubRoute.None
-                                activeTabState.value = MainTab.MODELS
-                                emitMessage("You can download the “Local AI director” pack below")
                             },
                             onTogglePreview = { togglePreviewAudio(it) },
                             onGoRecordNewVoice = { charId, charName ->
@@ -1474,9 +1467,7 @@ class MainActivity : ComponentActivity() {
         returnToReader: Boolean,
         voices: List<VoiceProfileEntity>,
         playingPreviewPath: String?,
-        isDirectorReady: Boolean,
         onBack: () -> Unit,
-        onOpenModelHubForDirector: () -> Unit,
         onTogglePreview: (String) -> Unit,
         onGoRecordNewVoice: (characterId: String, characterName: String) -> Unit,
         onStartReading: () -> Unit
@@ -1488,6 +1479,24 @@ class MainActivity : ComponentActivity() {
         val book by bookFlow.collectAsState(initial = null)
         val characters by charsFlow.collectAsState(initial = emptyList())
         val currentBook = book ?: return
+
+        // English fork: the PC director for this book
+        val companionState by remember { com.voiceread.app.service.CompanionSettings.of(this@MainActivity).state }.collectAsState()
+        val selectedPc = companionState.current?.takeIf { it.address.isNotBlank() }
+        val directorJob by appInstance.directorRunner.state.collectAsState()
+        val directorChanges by remember { com.voiceread.app.data.DirectorStore.of(this@MainActivity).changes }.collectAsState()
+        val directorChaptersDone = remember(bookId, directorChanges, directorJob.running) { appInstance.repository.directorChaptersDone(bookId) }
+        val directorPanel = com.voiceread.app.ui.screens.DirectorPanel(
+            pcName = selectedPc?.let { it.name.ifBlank { it.address } },
+            running = directorJob.running && directorJob.bookId == bookId,
+            busyElsewhere = directorJob.running && directorJob.bookId != bookId,
+            chapter = directorJob.chapter,
+            total = directorJob.total,
+            chaptersDone = directorChaptersDone.coerceAtMost(currentBook.totalChapters),
+            chaptersTotal = currentBook.totalChapters,
+            message = if (directorJob.bookId == bookId && !directorJob.running) directorJob.message else "",
+            failed = directorJob.bookId == bookId && directorJob.failed
+        )
         val effectiveVoices = remember(voices) {
             if (appInstance.modelManager.isBertCustomVitsReady()) {
                 val builtIns = com.voiceread.app.service.TtsPlaybackController.builtInBertVoices()
@@ -1502,7 +1511,7 @@ class MainActivity : ComponentActivity() {
             book = currentBook,
             characters = characters,
             voices = effectiveVoices,
-            isDirectorModelReady = isDirectorReady,
+            director = directorPanel,
             playingPreviewPath = playingPreviewPath,
             onBack = onBack,
             onTopXChanged = { topX ->
@@ -1511,13 +1520,18 @@ class MainActivity : ComponentActivity() {
             onModeChanged = { mode ->
                 scope.launch {
                     appInstance.repository.updateCastMode(currentBook.id, mode)
-                    emitMessage(
-                        if (mode == "FAST_ZERO_MODEL") "Switched to the fast rule-based cast scanner"
-                        else "Local AI director enabled for group scenes"
-                    )
+                    if (mode == "FAST_ZERO_MODEL") emitMessage("Speakers now come from the fast scan on the phone")
                 }
             },
-            onOpenModelHubForDirector = onOpenModelHubForDirector,
+            onRunDirector = { redo ->
+                val target = selectedPc
+                if (target == null) {
+                    emitMessage("Add your PC under Models → PC companion first")
+                } else {
+                    appInstance.directorRunner.start(currentBook.id, target, redo)
+                }
+            },
+            onStopDirector = { appInstance.directorRunner.stop() },
             onAutoAssignClick = {
                 scope.launch {
                     if (effectiveVoices.isEmpty()) {

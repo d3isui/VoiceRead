@@ -3,7 +3,8 @@ name: Build PC companion
 # English fork: builds the PC companion (the engine's tts-server plus launchers) for Linux and
 # Windows, with processor and Vulkan graphics-card support in one package, and checks it by
 # running real speech generation on the processor, including through the web reader in a real
-# browser. Runners have no graphics card, so the Vulkan path is compiled here but never executed.
+# browser, and by having the director (a language model) say who speaks in test scenes.
+# Runners have no graphics card, so the Vulkan path is compiled here but never executed.
 
 on:
   workflow_dispatch:
@@ -16,10 +17,17 @@ on:
       - 'third_party/qwentts.cpp/CMakeLists.txt'
       - 'core-book-engine/src/main/kotlin/com/voiceread/companion/**'
       - 'core-book-engine/src/test/kotlin/com/voiceread/companion/**'
+      - 'core-cast-analyzer/src/**'
       - '.github/workflows/build-companion.yml'
 
 permissions:
   contents: read
+
+env:
+  # The director's language-model server is llama.cpp's llama-server, built here from this exact
+  # commit of its source (the tag is only a name; the commit is what is checked).
+  LLAMA_TAG: b13721
+  LLAMA_COMMIT: 9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe
 
 jobs:
   linux-x64:
@@ -42,10 +50,28 @@ jobs:
             -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON
           cmake --build build -j "$(nproc)"
 
+      - name: Build the director's language-model server (llama.cpp at a fixed commit)
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp llama-src
+          got="$(git -C llama-src rev-parse HEAD)"
+          [ "$got" = "$LLAMA_COMMIT" ] || { echo "llama.cpp $LLAMA_TAG is at $got, expected $LLAMA_COMMIT"; exit 1; }
+          # nothing is fetched while building: no chat page, no HTTPS support
+          cmake -S llama-src -B llama-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON \
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF
+          cmake --build llama-build -j "$(nproc)" --target llama-server
+          ls -la llama-build/bin
+
       - name: Assemble the package
         run: |
-          mkdir -p pkg/VoiceRead-Companion
+          mkdir -p pkg/VoiceRead-Companion/director
           cp -a build/tts-server build/*.so* pkg/VoiceRead-Companion/
+          # the director keeps its own libraries in its own folder: they share names with the speech server's
+          cp -a llama-build/bin/llama-server llama-build/bin/*.so* pkg/VoiceRead-Companion/director/
+          cp llama-src/LICENSE pkg/VoiceRead-Companion/director/LICENSE-llama.cpp.txt
+          test -f pkg/VoiceRead-Companion/director/libggml-vulkan.so || { echo "the director was built without graphics-card support"; exit 1; }
+          chmod +x pkg/VoiceRead-Companion/director/llama-server
           cp companion/voiceread-companion.sh companion/README.md pkg/VoiceRead-Companion/
           cp -a companion/web pkg/VoiceRead-Companion/web
           cp third_party/qwentts.cpp/LICENSE pkg/VoiceRead-Companion/LICENSE-qwentts.txt
@@ -58,8 +84,8 @@ jobs:
           cp -a pkg/VoiceRead-Companion run
           cd run
           # the 1.7B model, because the example voice in the engine's repository was made with it
-          VOICEREAD_MODEL=1.7b VOICEREAD_QUANT=Q4_K_M VOICEREAD_DEVICE=CPU nohup ./voiceread-companion.sh > ../companion.log 2>&1 &
-          for i in $(seq 1 240); do
+          VOICEREAD_MODEL=1.7b VOICEREAD_QUANT=Q4_K_M VOICEREAD_DEVICE=CPU VOICEREAD_DIRECTOR_DEVICE=CPU nohup ./voiceread-companion.sh > ../companion.log 2>&1 &
+          for i in $(seq 1 360); do
             if curl -sf http://127.0.0.1:8765/health > /dev/null; then break; fi
             sleep 2
           done
@@ -98,6 +124,35 @@ jobs:
             if [ "$got" = "200" ] || grep -q "$CODE" leak.txt; then echo "FAIL: $path was answered without the pairing code ($got)"; exit 1; fi
           done
           echo "ok   odd paths reach neither the pairing code file nor the API"
+
+          # the director: listed, asked only through this server with the pairing code, and its own
+          # program listens on this machine alone and wants a key nobody else has
+          curl -sf -H "$AUTH" "$A/v1/models" | jq -e '[.data[].id] | index("director") != null' > /dev/null \
+            || { echo "FAIL: the director is not offered"; exit 1; }
+          expect 401 -X POST -H "Content-Type: application/json" -d '{}' "$A/v1/chat/completions"
+          for i in $(seq 1 30); do ss -ltnH | awk '{print $4}' | grep -qE ':8766$' && break; sleep 2; done
+          listening="$(ss -ltnH | awk '{print $4}' | grep -E ':8766$' | sort -u | tr '\n' ' ')"
+          [ "$listening" = "127.0.0.1:8766 " ] || { echo "FAIL: the director listens on: $listening"; exit 1; }
+          echo "ok   the director listens on this machine only ($listening)"
+          cat > ask.json <<'JSON'
+          {"model":"director","messages":[{"role":"user","content":"PASSAGE\n[[1]] “Pass the salt,” said Anna.\n[[2]] “Get it yourself,” Tobias replied.\n\nWho says each numbered line? Answer in JSON."}],
+           "temperature":0,"max_tokens":120,"chat_template_kwargs":{"enable_thinking":false},
+           "response_format":{"type":"json_schema","json_schema":{"name":"answer","strict":true,"schema":{"type":"object","properties":{"speakers":{"type":"array","minItems":2,"maxItems":2,
+             "items":{"type":"object","properties":{"n":{"type":"integer"},"name":{"type":"string"}},"required":["n","name"],"additionalProperties":false}}},"required":["speakers"],"additionalProperties":false}}}}
+          JSON
+          start=$(date +%s)
+          for i in $(seq 1 90); do
+            code="$(curl -s -o answer.json -w '%{http_code}' -H "$AUTH" -H "Content-Type: application/json" --data-binary @ask.json "$A/v1/chat/completions" || true)"
+            [ "$code" = "503" ] || break   # 503 while it loads its model
+            sleep 4
+          done
+          [ "$code" = "200" ] || { echo "FAIL: the director answered $code"; cat answer.json; tail -n 40 director.log || true; exit 1; }
+          jq -r '.choices[0].message.content' answer.json > said.json
+          jq -e '(.speakers | length) == 2 and (.speakers[0].name | test("Anna")) and (.speakers[1].name | test("Tobias"))' said.json > /dev/null \
+            || { echo "FAIL: the director said: $(cat said.json)"; exit 1; }
+          echo "ok   the director answered in $(( $(date +%s) - start )) s including loading its model: $(jq -c . said.json)"
+          # asked directly, without the key the launcher made for this run, it refuses
+          expect 401 -X POST -H "Content-Type: application/json" --data-binary @ask.json http://127.0.0.1:8766/v1/chat/completions
           cmp <(curl -sf "$A/core.js") web/core.js || { echo "FAIL: the page's script is not served as packaged"; exit 1; }
           curl -sI "$A/" | tr -d '\r' | grep -qi "^content-security-policy: default-src 'none'; script-src 'self'" \
             || { echo "FAIL: the page comes without its content security policy"; exit 1; }
@@ -193,21 +248,25 @@ jobs:
           export VOICEREAD_COMPANION_WAV="$PWD/run/ref.wav"
           export VOICEREAD_COMPANION_DESIGN=1
           export VOICEREAD_COMPANION_DISCOVERY=1
+          export VOICEREAD_COMPANION_DIRECTOR=1
           ./gradlew -p windows :core-book-engine:test :core-cast-analyzer:test --no-daemon --info \
-            | grep -E "live synthesis|voice design|cloned from|discovery found|tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
+            | grep -E "live synthesis|voice design|cloned from|discovery found|director scenes|tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
           # the filter above hides the exit code, so ask Gradle's own report
           python3 - <<'PY'
           import glob, sys, xml.etree.ElementTree as ET
           total = failed = skipped = 0
-          live = None
+          live = director = None
           for f in glob.glob('core-*/build/test-results/test/*.xml'):
               r = ET.parse(f).getroot()
               total += int(r.get('tests')); failed += int(r.get('failures')) + int(r.get('errors')); skipped += int(r.get('skipped'))
+              counts = (int(r.get('tests')), int(r.get('failures')) + int(r.get('errors')), int(r.get('skipped')))
               if 'CompanionClientLiveTest' in f:
-                  live = (int(r.get('tests')), int(r.get('failures')) + int(r.get('errors')), int(r.get('skipped')))
-          print(f"unit tests: {total} run, {failed} failed, {skipped} skipped; live client tests: {live}")
-          # nothing may be skipped here: the tests that need a real server have one
-          if total == 0 or failed or skipped or live is None or live[0] < 2:
+                  live = counts
+              if 'PcDirectorLiveTest' in f:
+                  director = counts
+          print(f"unit tests: {total} run, {failed} failed, {skipped} skipped; live client tests: {live}; live director tests: {director}")
+          # nothing may be skipped here: the tests that need a real server and a real director have them
+          if total == 0 or failed or skipped or live is None or live[0] < 2 or director is None or director[0] < 2:
               sys.exit(1)
           PY
 
@@ -229,6 +288,8 @@ jobs:
         run: |
           pkill tts-server || true
           tail -n 60 companion.log || true
+          echo "--- director log (end) ---"
+          tail -n 25 run/director.log || true
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -270,11 +331,34 @@ jobs:
           cmake --build build --config Release -j 4
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Build the director's language-model server (llama.cpp at a fixed commit)
+        shell: pwsh
+        run: |
+          git clone --quiet --depth 1 --branch $env:LLAMA_TAG https://github.com/ggml-org/llama.cpp llama-src
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $got = (git -C llama-src rev-parse HEAD).Trim()
+          if ($got -ne $env:LLAMA_COMMIT) { throw "llama.cpp $($env:LLAMA_TAG) is at $got, expected $($env:LLAMA_COMMIT)" }
+          # nothing is fetched while building: no chat page, no HTTPS support
+          cmake -S llama-src -B llama-build -A x64 -DGGML_NATIVE=OFF -DGGML_CPU_ALL_VARIANTS=ON -DGGML_BACKEND_DL=ON -DGGML_VULKAN=ON `
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmake --build llama-build --config Release -j 4 --target llama-server
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Assemble the package
         shell: pwsh
         run: |
           $out = 'pkg\VoiceRead-Companion'
           New-Item -ItemType Directory -Force $out | Out-Null
+          # the director keeps its own libraries in its own folder: they share names with the speech server's
+          $dir = Join-Path $out 'director'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $llama = Get-ChildItem llama-build -Recurse -Filter llama-server.exe | Select-Object -First 1
+          if (-not $llama) { throw 'llama-server.exe was not built' }
+          Copy-Item (Join-Path $llama.DirectoryName 'llama-server.exe') $dir
+          Copy-Item (Join-Path $llama.DirectoryName '*.dll') $dir
+          Copy-Item llama-src\LICENSE (Join-Path $dir 'LICENSE-llama.cpp.txt')
+          if (-not (Test-Path (Join-Path $dir 'ggml-vulkan.dll'))) { throw 'the director was built without graphics-card support' }
           $server = Get-ChildItem build -Recurse -Filter tts-server.exe | Select-Object -First 1
           if (-not $server) { throw 'tts-server.exe was not built' }
           Copy-Item (Join-Path $server.DirectoryName 'tts-server.exe') $out
@@ -287,7 +371,10 @@ jobs:
             Where-Object { $_.Name -match '^\d' } | Sort-Object Name | Select-Object -Last 1
           Copy-Item (Join-Path $redist.FullName 'x64\Microsoft.VC143.CRT\*.dll') $out
           Copy-Item (Join-Path $redist.FullName 'x64\Microsoft.VC143.OpenMP\*.dll') $out
+          Copy-Item (Join-Path $redist.FullName 'x64\Microsoft.VC143.CRT\*.dll') $dir
+          Copy-Item (Join-Path $redist.FullName 'x64\Microsoft.VC143.OpenMP\*.dll') $dir
           Get-ChildItem $out | Format-Table Name, Length
+          Get-ChildItem $dir | Format-Table Name, Length
 
       - uses: actions/setup-node@v4
         with:
@@ -300,13 +387,14 @@ jobs:
           $env:VOICEREAD_MODEL = '1.7b'
           $env:VOICEREAD_QUANT = 'Q4_K_M'
           $env:VOICEREAD_DEVICE = 'CPU'
+          $env:VOICEREAD_DIRECTOR_DEVICE = 'CPU'
           # started the way a double-click starts it: Windows PowerShell running the launcher
           $launcher = (Resolve-Path run\voiceread-companion.ps1).Path
           $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$launcher`"") `
             -RedirectStandardOutput companion.log -RedirectStandardError companion.err.log -PassThru
           $A = 'http://127.0.0.1:8765'
           $up = $false
-          for ($i = 0; $i -lt 300; $i++) {
+          for ($i = 0; $i -lt 420; $i++) {
             & curl.exe -sf "$A/health" 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0) { $up = $true; break }
             if ($proc.HasExited) { break }
@@ -385,6 +473,41 @@ jobs:
             if ($answer.Contains($code)) { throw 'the pairing code is in the discovery answer' }
             Write-Host "ok   discovery: $($found.name) $($found.models -join ', ')"
 
+            # the director: listed, asked only through this server with the pairing code
+            if (-not ($models.data.id -contains 'director')) { throw 'the director is not offered' }
+            Expect '401' @('-X', 'POST', '-H', 'Content-Type: application/json', '-d', '{}', "$A/v1/chat/completions")
+            $ask = @{
+              model = 'director'; temperature = 0; max_tokens = 120
+              messages = @(@{ role = 'user'; content = "PASSAGE`n[[1]] `"Pass the salt,`" said Anna.`n[[2]] `"Get it yourself,`" Tobias replied.`n`nWho says each numbered line? Answer in JSON." })
+              chat_template_kwargs = @{ enable_thinking = $false }
+              response_format = @{ type = 'json_schema'; json_schema = @{ name = 'answer'; strict = $true; schema = @{
+                type = 'object'; required = @('speakers'); additionalProperties = $false
+                properties = @{ speakers = @{ type = 'array'; minItems = 2; maxItems = 2; items = @{
+                  type = 'object'; required = @('n', 'name'); additionalProperties = $false
+                  properties = @{ n = @{ type = 'integer' }; name = @{ type = 'string' } } } } } } } }
+            } | ConvertTo-Json -Compress -Depth 12
+            [IO.File]::WriteAllText("$PWD\ask.json", $ask)
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $status = ''
+            for ($i = 0; $i -lt 90; $i++) {
+              $status = & curl.exe -s -o answer.json -w '%{http_code}' -H $auth -H 'Content-Type: application/json' --data-binary '@ask.json' "$A/v1/chat/completions"
+              if ($status -ne '503') { break }   # 503 while it loads its model
+              Start-Sleep -Seconds 4
+            }
+            if ($status -ne '200') {
+              Get-Content run\director.log -Tail 40 -ErrorAction SilentlyContinue
+              Get-Content run\director-err.log -Tail 40 -ErrorAction SilentlyContinue
+              throw "the director answered $status"
+            }
+            $said = ((Get-Content answer.json -Raw | ConvertFrom-Json).choices[0].message.content | ConvertFrom-Json).speakers
+            if ($said.Count -ne 2 -or $said[0].name -notmatch 'Anna' -or $said[1].name -notmatch 'Tobias') { throw "the director said: $($said | ConvertTo-Json -Compress)" }
+            Write-Host ('ok   the director answered in {0:N0} s including loading its model: {1}, {2}' -f $watch.Elapsed.TotalSeconds, $said[0].name, $said[1].name)
+            # asked directly, without the key the launcher made for this run, it refuses
+            Expect '401' @('-X', 'POST', '-H', 'Content-Type: application/json', '--data-binary', '@ask.json', 'http://127.0.0.1:8766/v1/chat/completions')
+            $bound = (Get-NetTCPConnection -State Listen -LocalPort 8766 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty LocalAddress | Sort-Object -Unique) -join ' '
+            if ($bound -ne '127.0.0.1') { throw "the director listens on: $bound" }
+            Write-Host "ok   the director listens on this machine only ($bound)"
+
             # the web reader in a real browser: the packaged page, real speech from the model
             Push-Location companion\web-tests
             try {
@@ -400,6 +523,7 @@ jobs:
             } finally { Pop-Location }
           } finally {
             Get-Process tts-server -ErrorAction SilentlyContinue | Stop-Process -Force
+            Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
             if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
             Write-Host '--- companion output ---'
             Get-Content companion.log -Tail 60 -ErrorAction SilentlyContinue

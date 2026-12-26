@@ -21,6 +21,10 @@
 // With a web root the server also serves that folder's files at "/" (a web
 // page that uses the API above).
 //
+// With a director port, POST /v1/chat/completions is passed on to a language
+// model server on this same machine (llama-server on 127.0.0.1), and the model
+// list gains the id "director".
+//
 // With discovery enabled the listen port also answers, over UDP, the probe
 // "VOICEREAD-DISCOVER 1" from local network addresses with a JSON datagram
 // {service, version, name, port, pairing, models}.
@@ -137,6 +141,13 @@ struct server_config {
     // root, reading them needs no pairing code, the API under /v1/ still does,
     // and the page sends it with each API call. Without a web root nothing changes.
     std::string web_root;
+    // The "director": a language model served by a separate program on this
+    // same machine (llama-server), always reached at 127.0.0.1:<director_port>.
+    // 0 = no director. Chat requests arriving at POST /v1/chat/completions are
+    // passed to it under this server's own pairing code and local-network rule,
+    // so that program never has to listen beyond this machine.
+    int         director_port = 0;
+    std::string director_key;  // bearer token that program asks for, if any
 };
 
 // True for loopback, private and link-local addresses, in the textual form
@@ -735,6 +746,41 @@ static void tts_handle_voice_delete(const tts_backend &      be,
     res.set_content("{\"status\":\"deleted\"}", "application/json");
 }
 
+// Largest chat request passed to the director: a chapter excerpt with its
+// instructions is a few tens of kilobytes.
+static const size_t TTS_DIRECTOR_MAX_BODY = 512 * 1024;
+
+// POST /v1/chat/completions: hand the request to the language model server on
+// this machine and return its answer unchanged. The caller has already passed
+// the pairing code and local-network checks.
+static void tts_handle_director(const server_config & cfg, const httplib::Request & req, httplib::Response & res) {
+    if (cfg.director_port <= 0) {
+        tts_json_error(res, 404, "not_found_error", "this companion was started without the director");
+        return;
+    }
+    if (req.body.size() > TTS_DIRECTOR_MAX_BODY) {
+        tts_json_error(res, 413, "invalid_request_error", "the request is too large for the director");
+        return;
+    }
+    httplib::Client cli("127.0.0.1", cfg.director_port);
+    cli.set_connection_timeout(5);
+    cli.set_write_timeout(30);
+    // reading a long passage and writing the answer can take minutes on a processor
+    cli.set_read_timeout(1800);
+    httplib::Headers headers;
+    if (!cfg.director_key.empty()) {
+        headers.emplace("Authorization", "Bearer " + cfg.director_key);
+    }
+    httplib::Result out = cli.Post("/v1/chat/completions", headers, req.body, "application/json");
+    if (!out) {
+        tts_json_error(res, 503, "unavailable",
+                       "the director is not running on this PC (see director.log in the companion folder)");
+        return;
+    }
+    res.status = out->status;
+    res.set_content(out->body, "application/json");
+}
+
 static void tts_handle_models(const tts_backend & be, const httplib::Request &, httplib::Response & res) {
     yyjson_mut_doc * doc  = yyjson_mut_doc_new(NULL);
     yyjson_mut_val * root = yyjson_mut_obj(doc);
@@ -896,6 +942,8 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
              [&be](const httplib::Request & req, httplib::Response & res) { tts_handle_voice_register(be, req, res); });
     svr.Delete(R"(/v1/audio/voices/(.+))",
                [&be](const httplib::Request & req, httplib::Response & res) { tts_handle_voice_delete(be, req, res); });
+    svr.Post("/v1/chat/completions",
+             [&cfg](const httplib::Request & req, httplib::Response & res) { tts_handle_director(cfg, req, res); });
     svr.Get("/health", tts_handle_health);
 
     signal(SIGINT, tts_on_signal);
@@ -907,6 +955,9 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
            cfg.lan_only ? "on" : "off");
     if (!cfg.web_root.empty()) {
         qt_log(QT_LOG_INFO, "[Server] web reader served from %s", cfg.web_root.c_str());
+    }
+    if (cfg.director_port > 0) {
+        qt_log(QT_LOG_INFO, "[Server] director requests go to 127.0.0.1:%d", cfg.director_port);
     }
     if (cfg.api_key.empty() && !tts_addr_is_local(cfg.host)) {
         qt_log(QT_LOG_WARN, "[Server] listening beyond this machine without --api-key: anyone who can reach it can use it");

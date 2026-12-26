@@ -37,6 +37,12 @@ class CompanionClient(address: String, private val pairingCode: String) {
     @Volatile
     private var cancelled = false
 
+    @Volatile
+    private var activeDirecting: HttpURLConnection? = null
+
+    @Volatile
+    private var directingCancelled = false
+
     init {
         val (h, p) = parseAddress(address)
         val resolved = try {
@@ -77,6 +83,73 @@ class CompanionClient(address: String, private val pairingCode: String) {
 
     /** True when this PC was started with the voice-design model. */
     fun canDesignVoices(): Boolean = DESIGN_MODEL in models()
+
+    /** True when this PC runs the director: a language model that works out who is speaking. */
+    fun canDirect(): Boolean = DIRECTOR_MODEL in models()
+
+    /**
+     * Asks the PC's director one question and returns its answer, which is JSON following
+     * [schemaJson]. The PC may need a minute to load the model first, and minutes to answer when it
+     * has no graphics card, so this waits a long time. [cancelDirecting] ends the wait.
+     */
+    fun direct(system: String, user: String, schemaJson: String, maxTokens: Int): String {
+        val body = buildString {
+            append("{\"model\":\"").append(DIRECTOR_MODEL).append("\",\"messages\":[")
+            append("{\"role\":\"system\",\"content\":").append(MiniJson.quote(system)).append("},")
+            append("{\"role\":\"user\",\"content\":").append(MiniJson.quote(user)).append("}],")
+            // the same answer for the same passage, every time; no thinking aloud before the answer
+            append("\"temperature\":0,\"seed\":1,\"stream\":false,\"max_tokens\":").append(maxTokens.coerceIn(16, 4096)).append(',')
+            append("\"chat_template_kwargs\":{\"enable_thinking\":false},")
+            append("\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"answer\",\"strict\":true,\"schema\":")
+            append(schemaJson).append("}}}")
+        }
+        directingCancelled = false
+        val deadline = System.nanoTime() + DIRECTOR_LOADING_WAIT_MS * 1_000_000L
+        while (true) {
+            if (directingCancelled) throw CompanionException("Stopped.")
+            val conn = try {
+                open("/v1/chat/completions", "POST", 6_000, DIRECTOR_READ_MS)
+            } catch (e: IOException) {
+                throw CompanionException(unreachableMessage(e))
+            }
+            activeDirecting = conn
+            try {
+                val payload = body.toByteArray(Charsets.UTF_8)
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.setFixedLengthStreamingMode(payload.size)
+                conn.outputStream.use { it.write(payload) }
+                val code = conn.responseCode
+                if (code == 503 && System.nanoTime() < deadline) {
+                    // the director is still loading its model (or was just started): wait and ask again
+                    val detail = readError(conn)
+                    if (detail.contains("not running", ignoreCase = true)) throw CompanionException(detail)
+                    conn.disconnect()
+                    Thread.sleep(3_000)
+                    continue
+                }
+                if (code == 404) throw CompanionException("This PC companion has no director. Update the companion on the PC, or start it without VOICEREAD_DIRECTOR=0.")
+                if (code !in 200..299) throw failure(code, readError(conn))
+                val raw = conn.inputStream.use { it.readBytes() }.toString(Charsets.UTF_8)
+                return directorAnswer(raw)
+            } catch (e: IOException) {
+                if (directingCancelled) throw CompanionException("Stopped.")
+                throw CompanionException(unreachableMessage(e))
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CompanionException("Stopped.")
+            } finally {
+                activeDirecting = null
+                conn.disconnect()
+            }
+        }
+    }
+
+    /** Ends a [direct] call that is waiting for the PC. */
+    fun cancelDirecting() {
+        directingCancelled = true
+        runCatching { activeDirecting?.disconnect() }
+    }
 
     /**
      * Asks the PC to invent a voice from [description] and speak [text] with it. Returns a 24 kHz
@@ -257,6 +330,23 @@ class CompanionClient(address: String, private val pairingCode: String) {
 
         /** The model id that asks the PC to create a voice from a description. */
         const val DESIGN_MODEL = "voice-design"
+
+        /** The model id a PC lists when it runs the director. */
+        const val DIRECTOR_MODEL = "director"
+        private const val DIRECTOR_READ_MS = 30 * 60 * 1000
+        private const val DIRECTOR_LOADING_WAIT_MS = 5 * 60 * 1000L
+
+        /** The text of the director's reply, taken out of the chat answer that carries it. */
+        internal fun directorAnswer(raw: String): String {
+            val root = try {
+                MiniJson.parse(raw) as? Map<*, *>
+            } catch (e: MiniJson.JsonException) {
+                null
+            } ?: throw CompanionException("The PC director sent an answer that could not be read.")
+            val first = (root["choices"] as? List<*>)?.firstOrNull() as? Map<*, *>
+            val content = (first?.get("message") as? Map<*, *>)?.get("content") as? String
+            return content?.takeIf { it.isNotBlank() } ?: throw CompanionException("The PC director sent an empty answer.")
+        }
         private const val CHUNK_BYTES = 19_200       // 0.4 s of 24 kHz 16-bit mono
         private const val MIN_EMIT_BYTES = 4_800     // hand audio on in pieces of at least 0.1 s
 

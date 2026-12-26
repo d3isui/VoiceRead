@@ -1,0 +1,461 @@
+package com.voiceread.cast
+
+import com.voiceread.companion.MiniJson
+
+/** What the PC director decided about one line: who says it. An empty [speaker] means it could not tell. */
+data class DirectorLabel(
+    val lineOrder: Int,
+    val textKey: String,
+    val speaker: String,
+    val gender: VoiceGender
+)
+
+/** The director's labels for one chapter. [scriptKey] ties them to the exact text they were made for. */
+data class ChapterDirection(
+    val scriptKey: String,
+    val labels: List<DirectorLabel>,
+    val asked: Int,
+    val answered: Int
+)
+
+/** Changes to a book's cast after the director has read it. */
+data class CastUpdate(
+    val added: List<CharacterProfile>,
+    val ranks: Map<String, Int>,
+    val genders: Map<String, VoiceGender>,
+    val counts: Map<String, Int>
+)
+
+/**
+ * English fork: the "PC director". A language model on the PC companion reads each scene and says
+ * who speaks every quoted line; the fast scanner can only follow "said Anna" patterns and turn-taking.
+ *
+ * This object holds everything that does not touch the network or the phone: turning a chapter into
+ * numbered questions, reading the answers, and applying them to the chapter's lines. The model is
+ * reached through the `ask` function handed in, so all of it can be tested without one.
+ *
+ * The director never changes the text of a book or how it is split into lines. It only supplies the
+ * speaker of lines the fast scanner already marked as dialogue, and those answers sit below the
+ * reader's own corrections.
+ */
+object PcDirector {
+    const val FORMAT = 1
+    const val NARRATOR = "Narrator"
+    const val UNKNOWN = "Unknown"
+
+    internal const val MAX_UTTERANCES = 30
+    internal const val MAX_PASSAGE_CHARS = 5_000
+    internal const val CONTEXT_CHARS = 1_200
+    private const val MAX_NAME_CHARS = 60
+
+    /** One stretch of speech: the dialogue lines of a single quotation. */
+    class Utterance(val number: Int, val lines: List<ScriptLine>) {
+        val text: String get() = lines.joinToString(" ") { it.text }
+    }
+
+    /** One question for the model. */
+    class Request(
+        val system: String,
+        val user: String,
+        val schema: String,
+        val maxTokens: Int,
+        val utterances: List<Utterance>
+    )
+
+    const val SYSTEM_PROMPT =
+        "You work out who is speaking in fiction. You are given a passage in which each quoted line is marked with a " +
+            "number like [[3]]. For every marked line you name the character who says it. You answer in JSON only."
+
+    // ------------------------------------------------------------------ keys
+
+    /** A short fingerprint of a line's text, so labels are never applied to different words. */
+    fun textKey(text: String): String {
+        var h = 0x811c9dc5.toInt()
+        for (ch in text) {
+            h = h xor ch.code
+            h *= 0x01000193
+        }
+        return String.format("%08x", h)
+    }
+
+    /** A fingerprint of every dialogue line of a chapter, in order. */
+    fun scriptKey(script: List<ScriptLine>): String {
+        var h = 0x811c9dc5.toInt()
+        for (line in script) {
+            if (!line.isDialogue) continue
+            for (ch in "${line.lineOrder}:${line.text}\n") {
+                h = h xor ch.code
+                h *= 0x01000193
+            }
+        }
+        return String.format("%08x", h)
+    }
+
+    // ------------------------------------------------------------------ asking
+
+    private class Piece(val text: String, val lines: List<ScriptLine>, val isDialogue: Boolean)
+    private class Para(val pieces: List<Piece>) {
+        val chars: Int get() = pieces.sumOf { it.text.length + 1 }
+        val utterances: Int get() = pieces.count { it.isDialogue }
+    }
+
+    /** The chapter as paragraphs of narration and quotations, a quotation being a run of dialogue lines. */
+    private fun paragraphs(script: List<ScriptLine>): List<Para> {
+        val out = ArrayList<Para>()
+        var pieces = ArrayList<Piece>()
+        var run = ArrayList<ScriptLine>()
+        var paragraph = Int.MIN_VALUE
+        fun endRun() {
+            if (run.isEmpty()) return
+            pieces.add(Piece(run.joinToString(" ") { it.text }, run, run.first().isDialogue))
+            run = ArrayList()
+        }
+        fun endParagraph() {
+            endRun()
+            if (pieces.isNotEmpty()) out.add(Para(pieces))
+            pieces = ArrayList()
+        }
+        for (line in script) {
+            if (line.paragraphIndex != paragraph) {
+                endParagraph()
+                paragraph = line.paragraphIndex
+            }
+            if (run.isNotEmpty() && run.first().isDialogue != line.isDialogue) endRun()
+            run.add(line)
+        }
+        endParagraph()
+        return out
+    }
+
+    private fun castList(cast: List<CharacterProfile>): String {
+        val named = cast.filter { it.rankOrder in 1..FastCastScanner.MAX_TOP_NAMED }.sortedBy { it.rankOrder }
+        if (named.isEmpty()) return "(none known yet)"
+        return named.joinToString("\n") { cp ->
+            val also = (cp.aliases + FastCastScanner.aliasesFor(cp.canonicalName)).distinct().filter { it != cp.canonicalName }
+            val gender = when (cp.gender) {
+                VoiceGender.FEMALE -> ", female"
+                VoiceGender.MALE -> ", male"
+                VoiceGender.NEUTRAL -> ""
+            }
+            "- ${cp.canonicalName}$gender" + if (also.isEmpty()) "" else " (also called ${also.joinToString(", ")})"
+        }
+    }
+
+    private fun schema(count: Int): String =
+        """{"type":"object","properties":{"speakers":{"type":"array","minItems":$count,"maxItems":$count,"items":{"type":"object",""" +
+            """"properties":{"n":{"type":"integer"},"name":{"type":"string","maxLength":$MAX_NAME_CHARS},"gender":{"enum":["m","f","u"]}},""" +
+            """"required":["n","name","gender"],"additionalProperties":false}}},"required":["speakers"],"additionalProperties":false}"""
+
+    private fun buildRequest(cast: List<CharacterProfile>, earlier: String, passage: String, utterances: List<Utterance>): Request {
+        val n = utterances.size
+        val user = buildString {
+            append("KNOWN CHARACTERS (when one of them is speaking, use the name exactly as written here):\n")
+            append(castList(cast)).append("\n\n")
+            if (earlier.isNotBlank()) {
+                append("EARLIER IN THIS CHAPTER (already worked out, for context only):\n").append(earlier.trim()).append("\n\n")
+            }
+            append("PASSAGE\n").append(passage.trim()).append("\n\n")
+            append("For each number from 1 to $n give:\n")
+            append("- \"n\": the number.\n")
+            append("- \"name\": who says that line. For a known character use that exact name. Otherwise use the speaker's name as the passage ")
+            append("gives it, or a short description such as \"the guard\" when they have no name. Use \"$NARRATOR\" when the quoted words are not ")
+            append("spoken by anyone in the scene (a title, a sign, a word being mentioned) or when the story's own narrator (\"I\") is speaking. ")
+            append("Use \"$UNKNOWN\" only when the passage gives no way to tell.\n")
+            append("- \"gender\": \"m\" or \"f\" for that speaker, or \"u\" if unknown.\n")
+            append("Lines with no \"said\" are worked out from who is being spoken to, who spoke just before, and what is said. ")
+            append("When two people talk, they usually take turns.")
+        }
+        return Request(SYSTEM_PROMPT, user, schema(n), 48 + 26 * n, utterances)
+    }
+
+    /** Reads the model's answer: number -> (name, gender). Anything malformed is left out. */
+    fun parseAnswer(answer: String, count: Int): Map<Int, Pair<String, VoiceGender>> {
+        val root = try {
+            MiniJson.parse(answer.trim()) as? Map<*, *>
+        } catch (e: MiniJson.JsonException) {
+            null
+        } ?: return emptyMap()
+        val out = LinkedHashMap<Int, Pair<String, VoiceGender>>()
+        for (item in (root["speakers"] as? List<*>).orEmpty()) {
+            val map = item as? Map<*, *> ?: continue
+            val n = (map["n"] as? Double)?.toInt() ?: continue
+            if (n !in 1..count || n in out) continue
+            val name = cleanName(map["name"] as? String ?: continue)
+            val gender = when ((map["gender"] as? String)?.lowercase()) {
+                "m" -> VoiceGender.MALE
+                "f" -> VoiceGender.FEMALE
+                else -> VoiceGender.NEUTRAL
+            }
+            out[n] = name to gender
+        }
+        return out
+    }
+
+    private fun cleanName(raw: String): String {
+        val name = raw.replace(Regex("""[\t\r\n]+"""), " ").trim().trim('"', '“', '”', '\'', '.', ',', ':').trim().take(MAX_NAME_CHARS)
+        return when {
+            name.isEmpty() || name.equals(UNKNOWN, ignoreCase = true) || name.equals("none", ignoreCase = true) -> ""
+            name.equals(NARRATOR, ignoreCase = true) || name.equals("the narrator", ignoreCase = true) -> NARRATOR
+            else -> name
+        }
+    }
+
+    /**
+     * Has the director label every quotation of one chapter. [script] must be the chapter parsed with
+     * more than one voice (a Top-X of 2 or more), or it holds no dialogue lines to label.
+     * [ask] sends one request to the model and returns its answer; anything it throws ends the chapter.
+     */
+    fun directChapter(
+        script: List<ScriptLine>,
+        cast: List<CharacterProfile>,
+        shouldStop: () -> Boolean = { false },
+        ask: (Request) -> String
+    ): ChapterDirection {
+        val paras = paragraphs(script)
+        val labels = ArrayList<DirectorLabel>()
+        val said = HashMap<Int, String>() // first line order of a quotation -> who the director said speaks it
+        var asked = 0
+        var answered = 0
+
+        fun render(para: Para, numberOf: ((Piece) -> Int)?): String = para.pieces.joinToString(" ") { piece ->
+            when {
+                !piece.isDialogue -> piece.text
+                numberOf != null -> "[[${numberOf(piece)}]] “${piece.text}”"
+                else -> {
+                    val who = said[piece.lines.first().lineOrder].orEmpty()
+                    if (who.isEmpty()) "“${piece.text}”" else "($who:) “${piece.text}”"
+                }
+            }
+        }
+
+        var start = 0
+        while (start < paras.size) {
+            if (shouldStop()) break
+            // take paragraphs until the passage is long enough or holds enough quotations
+            var end = start
+            var chars = 0
+            var count = 0
+            while (end < paras.size) {
+                val p = paras[end]
+                if (end > start && (chars + p.chars > MAX_PASSAGE_CHARS || count + p.utterances > MAX_UTTERANCES)) break
+                chars += p.chars
+                count += p.utterances
+                end++
+            }
+            val chunk = paras.subList(start, end)
+            if (count > 0) {
+                val numbers = HashMap<Piece, Int>()
+                val utterances = ArrayList<Utterance>()
+                for (p in chunk) for (piece in p.pieces) if (piece.isDialogue) {
+                    numbers[piece] = utterances.size + 1
+                    utterances.add(Utterance(utterances.size + 1, piece.lines))
+                }
+                // narration at the very start with no speech near it tells the model nothing: drop it
+                val firstWithSpeech = chunk.indexOfFirst { it.utterances > 0 }
+                val shown = chunk.subList((firstWithSpeech - 2).coerceAtLeast(0), chunk.size)
+                val passage = shown.joinToString("\n") { render(it) { piece -> numbers.getValue(piece) } }
+
+                val earlier = StringBuilder()
+                var back = start + (firstWithSpeech - 2).coerceAtLeast(0) - 1
+                while (back >= 0 && earlier.length < CONTEXT_CHARS) {
+                    earlier.insert(0, render(paras[back], null) + "\n")
+                    back--
+                }
+
+                val request = buildRequest(cast, earlier.toString(), passage, utterances)
+                asked += utterances.size
+                val answers = parseAnswer(ask(request), utterances.size)
+                for (u in utterances) {
+                    val (name, gender) = answers[u.number] ?: continue
+                    answered++
+                    if (name.isNotEmpty()) said[u.lines.first().lineOrder] = name
+                    for (line in u.lines) labels.add(DirectorLabel(line.lineOrder, textKey(line.text), name, gender))
+                }
+            }
+            start = end
+        }
+        return ChapterDirection(scriptKey(script), labels, asked, answered)
+    }
+
+    // ------------------------------------------------------------------ applying
+
+    /** Finds the character a name refers to, by full name or by a short form only one character has. */
+    internal class NameFinder(named: List<CharacterProfile>) {
+        private val byForm = HashMap<String, CharacterProfile>()
+
+        init {
+            val owners = HashMap<String, MutableList<CharacterProfile>>()
+            for (cp in named) {
+                val forms = (listOf(cp.canonicalName) + cp.aliases + FastCastScanner.aliasesFor(cp.canonicalName)).distinct()
+                for (f in forms) owners.getOrPut(key(f)) { ArrayList() }.add(cp)
+            }
+            for ((form, list) in owners) {
+                val exact = list.firstOrNull { key(it.canonicalName) == form }
+                if (exact != null) byForm[form] = exact else if (list.size == 1) byForm[form] = list.first()
+            }
+        }
+
+        fun find(name: String): CharacterProfile? {
+            byForm[key(name)]?.let { return it }
+            val normal = FastCastScanner.normalizeName(name) ?: return null
+            return byForm[key(normal)]
+        }
+
+        private fun key(name: String): String = name.trim().lowercase().replace(Regex("""\s+"""), " ").replace(".", "")
+    }
+
+    /**
+     * Puts the director's speakers onto a chapter's lines, following the same Top-X rule as the fast
+     * scanner: characters inside the Top-X keep their own voice, everyone else falls back to the shared
+     * male or female voice. Labels made for different words are ignored.
+     */
+    fun apply(script: List<ScriptLine>, labels: List<DirectorLabel>, characters: List<CharacterProfile>, topX: Int): List<ScriptLine> {
+        if (labels.isEmpty() || topX <= 1) return script
+        val byOrder = labels.associateBy { it.lineOrder }
+        val narratorName = characters.firstOrNull { it.id == FastCastScanner.ID_NARRATOR }?.canonicalName ?: NARRATOR
+        val named = characters.filter { it.rankOrder in 1..FastCastScanner.MAX_TOP_NAMED }.sortedBy { it.rankOrder }
+        val active = named.take((topX.coerceAtMost(FastCastScanner.MAX_TOP_NAMED) - 1).coerceAtLeast(0)).map { it.id }.toSet()
+        val finder = NameFinder(named)
+        return script.map { line ->
+            val label = byOrder[line.lineOrder]
+            if (label == null || !line.isDialogue || label.speaker.isEmpty() || label.textKey != textKey(line.text)) return@map line
+            if (label.speaker == NARRATOR) {
+                return@map line.copy(characterId = FastCastScanner.ID_NARRATOR, characterName = narratorName)
+            }
+            val who = finder.find(label.speaker)
+            val shownName = who?.canonicalName ?: label.speaker
+            val gender = who?.gender?.takeIf { it != VoiceGender.NEUTRAL } ?: label.gender
+            when {
+                who != null && who.id in active -> line.copy(characterId = who.id, characterName = who.canonicalName)
+                gender == VoiceGender.FEMALE -> line.copy(characterId = FastCastScanner.ID_OTHER_FEMALE, characterName = "Other female ($shownName)")
+                gender == VoiceGender.MALE -> line.copy(characterId = FastCastScanner.ID_OTHER_MALE, characterName = "Other male ($shownName)")
+                else -> line.copy(characterId = FastCastScanner.ID_NARRATOR, characterName = narratorName)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ the cast after a whole book
+
+    private val COLOURS = longArrayOf(
+        0xFF0EA5E9, 0xFFF43F5E, 0xFF22C55E, 0xFFEAB308, 0xFFA855F7, 0xFFF97316, 0xFF14B8A6, 0xFF6366F1
+    )
+    private val NOT_A_NAME = Regex("""^(the|a|an|some|someone|somebody|everyone|both|all|voice|man|woman|boy|girl)\b""", RegexOption.IGNORE_CASE)
+    private const val MIN_LINES_FOR_NEW_CHARACTER = 3
+
+    /**
+     * After the director has read a book: characters it named that the fast scanner missed, a ranking
+     * of all named characters by how much the director heard them speak, and a gender for characters
+     * that had none. [chapters] holds each chapter's labels.
+     */
+    fun castUpdate(chapters: Collection<List<DirectorLabel>>, characters: List<CharacterProfile>): CastUpdate {
+        val named = characters.filter { it.rankOrder in 1..FastCastScanner.MAX_TOP_NAMED }.sortedBy { it.rankOrder }
+        val finder = NameFinder(named)
+        val counts = HashMap<String, Int>()
+        val votes = HashMap<String, IntArray>() // character id or new name -> [male, female]
+
+        class Unlisted(val name: String) {
+            var lines = 0
+            val chapters = HashSet<Int>()
+        }
+        val unlisted = LinkedHashMap<String, Unlisted>()
+
+        chapters.forEachIndexed { chapterIndex, labels ->
+            for (label in labels) {
+                if (label.speaker.isEmpty() || label.speaker == NARRATOR) continue
+                val who = finder.find(label.speaker)
+                val key: String
+                if (who != null) {
+                    key = who.id
+                    counts[key] = (counts[key] ?: 0) + 1
+                } else {
+                    val name = label.speaker.trim()
+                    if (name.isEmpty() || !name.first().isUpperCase() || NOT_A_NAME.containsMatchIn(name) || name.length > 40) continue
+                    key = "new:" + name.lowercase()
+                    val u = unlisted.getOrPut(key) { Unlisted(name) }
+                    u.lines++
+                    u.chapters.add(chapterIndex)
+                }
+                val v = votes.getOrPut(key) { IntArray(2) }
+                if (label.gender == VoiceGender.MALE) v[0]++ else if (label.gender == VoiceGender.FEMALE) v[1]++
+            }
+        }
+        fun voted(key: String): VoiceGender {
+            val v = votes[key] ?: return VoiceGender.NEUTRAL
+            return when {
+                v[0] > v[1] * 2 -> VoiceGender.MALE
+                v[1] > v[0] * 2 -> VoiceGender.FEMALE
+                else -> VoiceGender.NEUTRAL
+            }
+        }
+
+        val room = (FastCastScanner.MAX_TOP_NAMED - named.size).coerceAtLeast(0)
+        val usedIds = characters.map { it.id }.toMutableSet()
+        val added = unlisted.entries
+            .filter { it.value.lines >= MIN_LINES_FOR_NEW_CHARACTER }
+            .sortedByDescending { it.value.lines }
+            .take(room)
+            .mapIndexed { i, (key, u) ->
+                var id = "dir_" + u.name.lowercase().replace(Regex("""[^a-z0-9]+"""), "_").trim('_').ifEmpty { "character" }
+                while (!usedIds.add(id)) id += "_"
+                counts[id] = u.lines
+                CharacterProfile(
+                    id = id,
+                    rankOrder = 0, // set below
+                    canonicalName = u.name,
+                    roleSummary = "Found by the PC director",
+                    gender = voted(key),
+                    dialogueCount = u.lines,
+                    chaptersAppeared = u.chapters.size,
+                    sampleLine = "",
+                    colorHex = COLOURS[i % COLOURS.size]
+                )
+            }
+
+        // rank: most lines first; characters the director never heard keep their old order after the rest
+        val everyone = named + added
+        val ranked = everyone.sortedWith(
+            compareByDescending<CharacterProfile> { counts[it.id] ?: 0 }.thenBy { if (it.rankOrder == 0) Int.MAX_VALUE else it.rankOrder }
+        )
+        val ranks = ranked.mapIndexed { i, cp -> cp.id to i + 1 }.toMap()
+        val genders = named.filter { it.gender == VoiceGender.NEUTRAL && voted(it.id) != VoiceGender.NEUTRAL }.associate { it.id to voted(it.id) }
+        return CastUpdate(added.map { it.copy(rankOrder = ranks.getValue(it.id)) }, ranks, genders, counts)
+    }
+
+    // ------------------------------------------------------------------ keeping
+
+    /** One chapter's labels as text: a header line, then one line per label, tab separated. */
+    fun encode(direction: ChapterDirection): String = buildString {
+        append("director\t").append(FORMAT).append('\t').append(direction.scriptKey).append('\t')
+        append(direction.asked).append('\t').append(direction.answered).append('\n')
+        for (l in direction.labels) {
+            val g = when (l.gender) {
+                VoiceGender.MALE -> 'm'
+                VoiceGender.FEMALE -> 'f'
+                VoiceGender.NEUTRAL -> 'u'
+            }
+            append(l.lineOrder).append('\t').append(l.textKey).append('\t').append(g).append('\t')
+            append(l.speaker.replace(Regex("""[\t\r\n]+"""), " ")).append('\n')
+        }
+    }
+
+    /** The reverse of [encode]. Returns null for text that is not a set of labels in this format. */
+    fun decode(text: String): ChapterDirection? {
+        val lines = text.split('\n')
+        val head = lines.firstOrNull()?.split('\t') ?: return null
+        if (head.size < 5 || head[0] != "director" || head[1].toIntOrNull() != FORMAT) return null
+        val labels = ArrayList<DirectorLabel>(lines.size)
+        for (row in lines.drop(1)) {
+            if (row.isEmpty()) continue
+            val f = row.split('\t', limit = 4)
+            if (f.size < 4) continue
+            val order = f[0].toIntOrNull() ?: continue
+            val gender = when (f[2]) {
+                "m" -> VoiceGender.MALE
+                "f" -> VoiceGender.FEMALE
+                else -> VoiceGender.NEUTRAL
+            }
+            labels.add(DirectorLabel(order, f[1], f[3], gender))
+        }
+        return ChapterDirection(head[2], labels, head[3].toIntOrNull() ?: labels.size, head[4].toIntOrNull() ?: labels.size)
+    }
+}

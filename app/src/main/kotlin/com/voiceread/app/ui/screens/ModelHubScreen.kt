@@ -147,7 +147,6 @@ fun ModelHubScreen(
                     MemoryRow("Reader (:main)", "${mainPssMb} MB", Color(0xFF10B981))
                     MemoryRow("Active speech engine", activeTierLabel, colors.accent)
                     MemoryRow("Voice cleanup (:purify)", "0 MB (stopped after use)", Color(0xFF10B981))
-                    MemoryRow("AI director (:director)", "0 MB (stopped after use)", Color(0xFF10B981))
                     MemoryRow(
                         "Speech engine (:tts)",
                         if (ttsProcessAlive) "Running (stops 60 s after pause)" else "0 MB (unloaded)",

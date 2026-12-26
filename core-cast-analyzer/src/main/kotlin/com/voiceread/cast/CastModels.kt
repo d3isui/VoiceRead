@@ -8,7 +8,7 @@ enum class VoiceGender(val displayLabel: String, val symbol: String) {
 
 enum class CastAnalysisMode(val displayName: String) {
     FAST_ZERO_MODEL("Fast scan"),
-    LOCAL_AI_DIRECTOR("Local AI director")
+    PC_DIRECTOR("PC director")
 }
 
 /**

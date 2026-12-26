@@ -35,7 +35,7 @@ data class BookEntity(
     val coverSeed: Int = 0,
     val totalChapters: Int = 0,
     val castTopX: Int = 1, // English fork: default 1 = one narrator voice reads everything (range 1..30)
-    val castAnalysisMode: String = "FAST_ZERO_MODEL", // FAST_ZERO_MODEL | LOCAL_AI_DIRECTOR
+    val castAnalysisMode: String = "FAST_ZERO_MODEL", // FAST_ZERO_MODEL | PC_DIRECTOR (anything else reads as the fast scan)
     val lastChapterIndex: Int = 0,
     val lastLineOrder: Int = 0,
     val updatedAt: Long = System.currentTimeMillis()

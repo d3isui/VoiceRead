@@ -7,8 +7,13 @@ sends the audio back, and the phone plays and caches it as usual.
 It also serves a **web reader**: a page any browser on your network can open to add a story and
 have this computer read it aloud, with no app to install.
 
+It can also act as the **director**: a language model that reads a book for the phone app and
+works out who is speaking each line, so the right voice says it.
+
 It is the speech engine's own server (`tts-server` from qwentts.cpp) with additions for home
 use: a pairing code, a rule that only local-network devices are answered, and the web reader.
+The director is a second program in the `director` folder (`llama-server` from llama.cpp) that
+only this computer can reach; the phone asks for it through the speech server.
 
 ## Start it
 
@@ -19,8 +24,8 @@ If Windows asks about the firewall, allow access on **Private networks** only.
 For a graphics card you need the Vulkan loader and a driver (on Debian/Ubuntu:
 `sudo apt install libvulkan1 mesa-vulkan-drivers`). Without them it runs on the processor.
 
-The first start downloads the models (about 4.4 GB: 2.4 GB for speech, 2 GB for "Describe a
-voice"). Then it prints:
+The first start downloads the models (about 7.2 GB: 2.4 GB for speech, 2 GB for "Describe a
+voice", 2.7 GB for the director). Then it prints:
 
 ```
 In the phone app: Models -> PC companion
@@ -89,12 +94,43 @@ memory. If your graphics card has room for both, set `VOICEREAD_DESIGN_DEVICE=Vu
 The result is saved on the phone as an ordinary voice. After that it works with every engine,
 including the phone's own, without this computer.
 
+## The director
+
+The phone app's fast scan finds speakers from patterns such as "said Anna" and otherwise guesses
+by turn. The director reads each scene instead, so it can follow a long exchange with no "said",
+tell who is being spoken *to* from who is speaking, and notice when quotation marks are around
+words nobody says.
+
+In the app, open a book's **Characters** screen, choose **PC director**, and tap **Read this book
+on (your PC)**. The phone sends the book to this computer a passage at a time and keeps the
+answers, so the PC is needed only for this one pass; listening afterwards works anywhere, with
+any speech engine. Characters the fast scan missed are added to the list. A stopped run carries
+on where it left off, and your own corrections to a line always win.
+
+Things to know:
+
+- It needs **Voices** set to 2 or more in the app; with one voice everything is read by the
+  narrator and there is nothing to direct.
+- By default it runs on the graphics card and needs an estimated 3 to 4 GB of its memory while
+  it works. It lets go of that memory after five minutes without a request. If the card is small or shared
+  with other things, set `VOICEREAD_DIRECTOR_DEVICE=CPU`: slower (minutes per chapter), but it
+  stays out of the way.
+- It is a small language model and it makes mistakes. It never changes the text of a book, only
+  whose voice says a line.
+- It uses the port after the main one (8766 by default) on this computer only. Its log is
+  `director.log`.
+- Set `VOICEREAD_DIRECTOR=0` to switch it off and skip its download. To try a different model,
+  put a GGUF file in `models` and name it in `VOICEREAD_DIRECTOR_MODEL`.
+
 ## What "local network only" means here
 
 - The server refuses any device whose address is not a home-network address
   (10.x, 172.16-31.x, 192.168.x, or the IPv6 equivalents), even if your router forwards a port to it.
 - Every request for speech or voices needs the pairing code. It is created on first start and
   kept in `pairing-code.txt`. Delete that file to get a new one.
+- The director program listens on this computer alone (127.0.0.1) and wants a key that the
+  launcher makes afresh on every start and hands only to the speech server. Phones reach it only
+  through the speech server, which asks for the pairing code first.
 - The web reader's own files (the page, its script and style) are given to any local device
   without the code, so the page can load and ask for it. Nothing else in this folder is served.
   A browser keeps the code you type until you choose **Forget the pairing code** in the page's Settings.
@@ -120,6 +156,9 @@ Set these as environment variables before starting:
 | `VOICEREAD_NAME` | Name phones see when they search | computer's name |
 | `VOICEREAD_DISCOVERY` | `0` stops answering phones that search the network | `1` |
 | `VOICEREAD_WEB` | `0` turns the web reader off | `1` |
+| `VOICEREAD_DIRECTOR` | `0` turns the director off and skips its 2.7 GB model | `1` |
+| `VOICEREAD_DIRECTOR_DEVICE` | `CPU` keeps the director off the graphics card | graphics card |
+| `VOICEREAD_DIRECTOR_MODEL` | Another GGUF language model placed in `models` | `Qwen3.5-4B-Q4_K_M.gguf` |
 
 The server prints which device it chose when it starts. If the graphics card gives trouble, set
 `VOICEREAD_DEVICE=CPU`.

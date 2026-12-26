@@ -9,7 +9,10 @@ import com.voiceread.book.TxtChapterIndexer
 import com.voiceread.cast.AutoCastMatcher
 import com.voiceread.cast.CastScanReport
 import com.voiceread.cast.CharacterProfile
+import com.voiceread.cast.DirectorLabel
 import com.voiceread.cast.FastCastScanner
+import com.voiceread.cast.PcDirector
+import com.voiceread.companion.CompanionClient
 import com.voiceread.cast.ScriptLine
 import com.voiceread.cast.VoiceGender
 import com.voiceread.cast.VoiceSlotInfo
@@ -25,8 +28,16 @@ class VoiceReadRepository(
     private val context: Context,
     private val db: AppDatabase
 ) {
+    companion object {
+        /** How a book's speakers are worked out: by the scanner on the phone, or by the director on the PC. */
+        const val MODE_FAST = "FAST_ZERO_MODEL"
+        const val MODE_PC_DIRECTOR = "PC_DIRECTOR"
+    }
+
     val booksDir = File(context.filesDir, "books").apply { mkdirs() }
     val voicesDir = File(context.filesDir, "voices").apply { mkdirs() }
+
+    private val directorStore = DirectorStore.of(context)
 
     val booksFlow = db.bookDao().observeAll()
     val voicesFlow = db.voiceProfileDao().observeAll()
@@ -232,12 +243,10 @@ class VoiceReadRepository(
         db.bookDao().getChapters(bookId)
     }
 
-    suspend fun loadChapterScript(book: BookEntity, chapterIndex: Int): List<ScriptLine> = withContext(Dispatchers.IO) {
-        val ch = db.bookDao().getChapter(book.id, chapterIndex) ?: return@withContext emptyList()
+    private fun readChapterParagraphs(book: BookEntity, ch: BookChapterEntity): List<String> {
         val file = File(book.filePath)
-        if (!file.isFile) return@withContext emptyList()
-
-        val paragraphs = if (book.format == "EPUB") {
+        if (!file.isFile) return emptyList()
+        return if (book.format == "EPUB") {
             EpubChapterLoader.readChapterParagraphs(file, ch.zipEntryPath)
         } else {
             val charset = runCatching { Charset.forName(book.encodingName) }.getOrDefault(Charsets.UTF_8)
@@ -247,9 +256,21 @@ class VoiceReadRepository(
                 charset
             )
         }
+    }
+
+    suspend fun loadChapterScript(book: BookEntity, chapterIndex: Int): List<ScriptLine> = withContext(Dispatchers.IO) {
+        val ch = db.bookDao().getChapter(book.id, chapterIndex) ?: return@withContext emptyList()
+        if (!File(book.filePath).isFile) return@withContext emptyList()
+        val paragraphs = readChapterParagraphs(book, ch)
 
         val chars = db.bookDao().getCharacters(book.id).map { it.toDomain() }
-        val baseScript = FastCastScanner.parseChapterScript(paragraphs, chars, book.castTopX)
+        val scanned = FastCastScanner.parseChapterScript(paragraphs, chars, book.castTopX)
+        // English fork: in "PC director" mode the director's speakers replace the scanner's guesses.
+        // The reader's own corrections, applied next, still win.
+        val baseScript = if (book.castAnalysisMode == MODE_PC_DIRECTOR) {
+            val direction = directorStore.load(book.id, chapterIndex)
+            if (direction != null) PcDirector.apply(scanned, direction.labels, chars, book.castTopX) else scanned
+        } else scanned
         val overrides = db.bookDao().getLineOverrides(book.id, chapterIndex).associateBy { it.lineOrder }
         val charById = chars.associateBy { it.id }
         baseScript.map { line ->
@@ -295,6 +316,94 @@ class VoiceReadRepository(
         db.bookDao().updateCastMode(bookId, mode)
     }
 
+    // ------------------------------------------------------------------ English fork: PC director
+
+    class DirectorOutcome(
+        val chaptersTotal: Int,
+        val chaptersWithLabels: Int,
+        val quotationsAnswered: Int,
+        val newCharacters: List<String>,
+        val stopped: Boolean
+    )
+
+    /**
+     * Has the PC's director read a book and say who speaks each quoted line. Chapters already read
+     * (and unchanged since) are skipped unless [redo] is set, so a stopped run carries on where it
+     * left off. Afterwards the cast gains the characters the scanner missed.
+     */
+    suspend fun directBook(
+        bookId: String,
+        client: CompanionClient,
+        redo: Boolean,
+        shouldStop: () -> Boolean,
+        onProgress: (chapter: Int, total: Int) -> Unit
+    ): DirectorOutcome = withContext(Dispatchers.IO) {
+        val book = db.bookDao().getById(bookId) ?: throw IllegalStateException("That book is no longer on the shelf.")
+        val chapters = db.bookDao().getChapters(bookId)
+        val chars = db.bookDao().getCharacters(bookId).map { it.toDomain() }
+        var answered = 0
+        var stopped = false
+        for ((i, ch) in chapters.withIndex()) {
+            if (shouldStop()) { stopped = true; break }
+            onProgress(i + 1, chapters.size)
+            val paragraphs = readChapterParagraphs(book, ch)
+            // the director labels the lines of the many-voices script; a one-voice script has no dialogue lines
+            val script = FastCastScanner.parseChapterScript(paragraphs, chars, FastCastScanner.MAX_TOP_NAMED)
+            val known = directorStore.load(bookId, ch.chapterIndex)
+            if (!redo && known != null && known.scriptKey == PcDirector.scriptKey(script) && known.answered >= known.asked) continue
+            val direction = PcDirector.directChapter(script, chars, shouldStop) { request ->
+                client.direct(request.system, request.user, request.schema, request.maxTokens)
+            }
+            if (shouldStop()) { stopped = true; break } // a chapter cut short is read again next time
+            directorStore.save(bookId, ch.chapterIndex, direction)
+            answered += direction.answered
+        }
+
+        val labelled = chapters.mapNotNull { directorStore.load(bookId, it.chapterIndex)?.labels }
+        val added = if (labelled.isEmpty()) emptyList() else applyDirectorCast(book, labelled, complete = labelled.size == chapters.size)
+        DirectorOutcome(chapters.size, labelled.size, answered, added, stopped)
+    }
+
+    /** Adds the characters the director found, and once the whole book is read, ranks the cast by who speaks most. */
+    private suspend fun applyDirectorCast(book: BookEntity, labelled: List<List<DirectorLabel>>, complete: Boolean): List<String> {
+        val entities = db.bookDao().getCharacters(book.id)
+        val update = PcDirector.castUpdate(labelled, entities.map { it.toDomain() })
+        val changed = ArrayList<BookCharacterEntity>()
+        var nextRank = (entities.filter { it.rankOrder in 1..FastCastScanner.MAX_TOP_NAMED }.maxOfOrNull { it.rankOrder } ?: 0) + 1
+        for (e in entities) {
+            val rank = if (complete) update.ranks[e.characterId] ?: e.rankOrder else e.rankOrder
+            val gender = update.genders[e.characterId]?.name ?: e.gender
+            if (rank != e.rankOrder || gender != e.gender) changed.add(e.copy(rankOrder = rank, gender = gender))
+        }
+        for (cp in update.added) {
+            changed.add(
+                BookCharacterEntity(
+                    bookId = book.id,
+                    characterId = cp.id,
+                    rankOrder = if (complete) cp.rankOrder else nextRank++,
+                    canonicalName = cp.canonicalName,
+                    roleSummary = cp.roleSummary,
+                    gender = cp.gender.name,
+                    dialogueCount = cp.dialogueCount,
+                    chaptersAppeared = cp.chaptersAppeared,
+                    sampleLine = cp.sampleLine,
+                    assignedVoiceId = "",
+                    colorHex = cp.colorHex
+                )
+            )
+        }
+        if (changed.isNotEmpty()) db.bookDao().insertCharacters(changed)
+        if (update.added.isNotEmpty()) {
+            // voices for the newcomers only: everyone else keeps the voice they have
+            val now = db.bookDao().getCharacters(book.id).map { it.toDomain() }
+            val autoMap = AutoCastMatcher.autoAssignVoices(now, FastCastScanner.MAX_TOP_NAMED, buildCastCandidateVoices())
+            for (cp in update.added) autoMap[cp.id]?.takeIf { it.isNotEmpty() }?.let { db.bookDao().assignVoice(book.id, cp.id, it) }
+        }
+        return update.added.map { it.canonicalName }
+    }
+
+    fun directorChaptersDone(bookId: String): Int = directorStore.chaptersDone(bookId)
+
     suspend fun assignVoiceToCharacter(bookId: String, characterId: String, voiceId: String) = withContext(Dispatchers.IO) {
         db.bookDao().assignVoice(bookId, characterId, voiceId)
     }
@@ -335,6 +444,7 @@ class VoiceReadRepository(
     }
 
     suspend fun deleteBook(book: BookEntity) = withContext(Dispatchers.IO) {
+        directorStore.removeBook(book.id)
         db.bookDao().deleteChapters(book.id)
         db.bookDao().deleteCharacters(book.id)
         db.bookDao().deleteBook(book.id)
