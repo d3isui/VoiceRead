@@ -158,4 +158,52 @@ Marta set her bag down. The guidebook had called the place “characterful”{Na
             mapOf("the boy" to listOf("boy", "a boy"))
         )
     )
+
+    /**
+     * Two more scenes, written after the director's instructions were settled and never used to
+     * adjust them. The scenes above are the ones the instructions were tuned on, so a score on these
+     * is the more honest one.
+     */
+    val heldOut = listOf(
+        Scene(
+            "held out: four people at dinner",
+            """
+Dinner at the Marlowes' was served at seven, whether or not anyone was ready for it.
+“You're late,”{Aunt Clem} Aunt Clem said, as Rufus slid into his chair.
+“The train was late. I was merely on it.”{Rufus}
+“Excuses are for tradesmen.”{Aunt Clem} She rang the little bell beside her plate. “Imogen, tell the kitchen we can begin.”{Aunt Clem}
+Imogen did not get up. “They can hear the bell, Aunt.”{Imogen}
+“I asked you to tell them.”{Aunt Clem}
+“And I'm telling you they can hear it.”{Imogen}
+Mr. Pell, who had come about the roof and somehow been made to stay, cleared his throat. “It is a very fine bell,”{Mr. Pell} he offered.
+Nobody answered him. Rufus poured himself some water and, after a moment, poured some for the guest as well.
+“Thank you.”{Mr. Pell}
+“Don't thank me yet. You haven't tasted the soup.”{Rufus}
+“Rufus!”{Aunt Clem}
+“He ought to be warned, Aunt Clem. It's only fair.”{Rufus}
+Imogen laughed into her napkin. “Last week it was grey.”{Imogen}
+“It was mushroom,”{Aunt Clem} said her aunt, with dignity.
+""",
+            mapOf("Aunt Clem" to VoiceGender.FEMALE, "Rufus" to VoiceGender.MALE, "Imogen" to VoiceGender.FEMALE, "Mr. Pell" to VoiceGender.MALE),
+            mapOf("Aunt Clem" to listOf("Clem", "Aunt", "her aunt", "the aunt"), "Mr. Pell" to listOf("Pell", "the guest"))
+        ),
+        Scene(
+            "held out: two sisters, so \"she\" settles nothing",
+            """
+The kettle had boiled twice before either of them spoke.
+“You told her,”{Hester} Hester said. It was not a question.
+Joan kept her eyes on the cups. “I told her some of it.”{Joan}
+“Which some?”{Hester}
+“The part about the house. Not the rest.”{Joan}
+“The house is the rest, Joan.”{Hester}
+“It isn't, and you know it isn't.”{Joan} She put a cup down in front of her sister, harder than she meant to. “Drink that.”{Joan}
+“I don't want tea.”{Hester}
+“Nobody wants tea. It's what there is.”{Joan}
+Hester turned the cup round by its handle, once, twice. “What did she say?”{Hester}
+“She said she'd think about it.”{Joan}
+“That's what she said about Father's watch, and look where that went.”{Hester}
+""",
+            mapOf("Hester" to VoiceGender.FEMALE, "Joan" to VoiceGender.FEMALE)
+        )
+    )
 }

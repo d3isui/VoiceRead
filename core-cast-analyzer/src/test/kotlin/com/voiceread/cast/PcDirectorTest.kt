@@ -41,7 +41,7 @@ class PcDirectorTest {
 
     @Test
     fun `with a model that is always right every quotation of every scene gets its true speaker`() {
-        for (scene in DirectorScenes.scenes) {
+        for (scene in DirectorScenes.scenes + DirectorScenes.heldOut) {
             val cast = castOf(scene)
             val script = scriptOf(scene, cast)
             val quotes = DirectorScenes.quotations(script)

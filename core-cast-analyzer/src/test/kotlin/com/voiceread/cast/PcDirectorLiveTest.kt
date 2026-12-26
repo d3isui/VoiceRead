@@ -43,37 +43,49 @@ class PcDirectorLiveTest {
         val client = CompanionClient(address!!, System.getenv("VOICEREAD_COMPANION_CODE").orEmpty())
         assertTrue("the companion lists the director", client.canDirect())
 
-        var fastRight = 0
-        var directorRight = 0
-        var total = 0
-        var answered = 0
-        val started = System.nanoTime()
-        for (scene in DirectorScenes.scenes) {
-            val (cast, script) = fastScript(scene)
-            val t0 = System.nanoTime()
-            val direction = PcDirector.directChapter(script, cast) { request ->
-                client.direct(request.system, request.user, request.grammar, request.maxTokens)
-            }
-            val seconds = (System.nanoTime() - t0) / 1_000_000_000
-            val fullCast = cast + PcDirector.castUpdate(listOf(direction.labels), cast).added
-            val directed = PcDirector.apply(script, direction.labels, fullCast, FastCastScanner.MAX_TOP_NAMED)
-            val fast = DirectorScenes.score(scene, script)
-            val director = DirectorScenes.score(scene, directed)
-            println("    director scenes, “${scene.name}”: fast scan $fast/${scene.speakers.size}, director $director/${scene.speakers.size} in $seconds s")
-            val words = direction.labels.associate { it.lineOrder to it.speaker.ifEmpty { "(could not tell)" } }
-            DirectorScenes.quotations(directed).forEachIndexed { i, line ->
-                val got = DirectorScenes.speakerOf(line)
-                if (!scene.matches(got, scene.speakers[i])) {
-                    println("        director scenes, missed: “${line.text.take(44)}” is ${scene.speakers[i]}, heard as $got; the director's word: ${words[line.lineOrder] ?: "(no answer)"}")
+        class Tally(var fast: Int = 0, var director: Int = 0, var total: Int = 0, var answered: Int = 0)
+
+        fun run(scenes: List<DirectorScenes.Scene>, label: String): Tally {
+            val tally = Tally()
+            val started = System.nanoTime()
+            for (scene in scenes) {
+                val (cast, script) = fastScript(scene)
+                val t0 = System.nanoTime()
+                val direction = PcDirector.directChapter(script, cast) { request ->
+                    client.direct(request.system, request.user, request.grammar, request.maxTokens)
                 }
+                val seconds = (System.nanoTime() - t0) / 1_000_000_000
+                val fullCast = cast + PcDirector.castUpdate(listOf(direction.labels), cast).added
+                val directed = PcDirector.apply(script, direction.labels, fullCast, FastCastScanner.MAX_TOP_NAMED)
+                val fast = DirectorScenes.score(scene, script)
+                val director = DirectorScenes.score(scene, directed)
+                println("    $label, “${scene.name}”: fast scan $fast/${scene.speakers.size}, director $director/${scene.speakers.size} in $seconds s")
+                val words = direction.labels.associate { it.lineOrder to it.speaker.ifEmpty { "(could not tell)" } }
+                DirectorScenes.quotations(directed).forEachIndexed { i, line ->
+                    val got = DirectorScenes.speakerOf(line)
+                    if (!scene.matches(got, scene.speakers[i])) {
+                        println("        $label, missed: “${line.text.take(44)}” is ${scene.speakers[i]}, heard as $got; the director's word: ${words[line.lineOrder] ?: "(no answer)"}")
+                    }
+                }
+                tally.fast += fast
+                tally.director += director
+                tally.total += scene.speakers.size
+                tally.answered += direction.answered
             }
-            fastRight += fast
-            directorRight += director
-            total += scene.speakers.size
-            answered += direction.answered
+            val seconds = (System.nanoTime() - started) / 1_000_000_000
+            println("    $label, total: fast scan ${tally.fast}/${tally.total}, director ${tally.director}/${tally.total} (answered ${tally.answered} of ${tally.total}) in $seconds s")
+            return tally
         }
-        val seconds = (System.nanoTime() - started) / 1_000_000_000
-        println("    director scenes, total: fast scan $fastRight/$total, director $directorRight/$total (answered $answered of $total) in $seconds s")
+
+        // the scenes the instructions were tuned on: the director must clearly beat the scanner here
+        val tuned = run(DirectorScenes.scenes, "director scenes")
+        val fastRight = tuned.fast
+        val directorRight = tuned.director
+        val total = tuned.total
+        val answered = tuned.answered
+        // scenes it was never tuned on: reported as they come, with no pass mark
+        val fresh = run(DirectorScenes.heldOut, "director scenes held out")
+        assertEquals("the director answered every held-out quotation", fresh.total, fresh.answered)
         assertEquals("the director answered every quotation", total, answered)
         assertTrue("the director ($directorRight) should beat the fast scanner ($fastRight)", directorRight > fastRight)
         assertTrue("the director should get at least three in four right, got $directorRight/$total", directorRight * 4 >= total * 3)
