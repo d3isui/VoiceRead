@@ -15,8 +15,8 @@ android {
         applicationId = "com.voiceread.app.en"
         minSdk = 29
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.0.0-alpha6-en14"
+        versionCode = 20
+        versionName = "1.0.0-alpha6-en15"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -68,6 +68,13 @@ android {
         jvmTarget = "17"
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { it.maxHeapSize = "3g" }
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -105,4 +112,6 @@ dependencies {
     implementation("androidx.media:media:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation("junit:junit:4.13.2")
+    // English fork: draws the real screens in every theme during the unit tests
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

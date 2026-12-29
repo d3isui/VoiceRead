@@ -1,24 +1,30 @@
 package com.voiceread.app.ui.theme
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-
-enum class ReaderThemeMode(val displayName: String) {
-    MORNING_PAPER("Warm paper"),
-    WARM_PARCHMENT("Parchment"),
-    OBSIDIAN_NIGHT("Night")
-}
 
 @Immutable
 data class VoiceReadColors(
@@ -29,138 +35,187 @@ data class VoiceReadColors(
     val textPrimary: Color,
     val textSecondary: Color,
     val accent: Color,
+    /** Text and icons on [accent]. Dark themes have bright accents, where white cannot be read. */
+    val onAccent: Color,
     val accentSoft: Color,
     val hairline: Color,
     val activeHighlightBg: Color,
+    /** The story text of the sentence being read, on [activeHighlightBg]. */
+    val onHighlight: Color,
     val maleBadge: Color,
     val femaleBadge: Color,
+    val success: Color,
+    val warning: Color,
+    val danger: Color,
+    /** The two colours of the theme's backdrop, see [themeBackdrop]. */
+    val pattern: Color,
+    val patternAlt: Color,
     val isDark: Boolean
 )
 
-/** 默认主题：柔和暖润的燕麦奶油纸感 + 与新版书声图标呼应的深松石墨绿点缀 */
-val MorningPaperColors = VoiceReadColors(
-    background = Color(0xFFF5ECE0),
-    surface = Color(0xFFFFFCF7),
-    chromeSurface = Color(0xFFEDE0CE),
-    surfaceElevated = Color(0xFFE7D8C3),
-    textPrimary = Color(0xFF201A14),
-    textSecondary = Color(0xFF716354),
-    accent = Color(0xFF0A6655),
-    accentSoft = Color(0xFFDCEEE8),
-    hairline = Color(0xFFDCCBB4),
-    activeHighlightBg = Color(0xFFD5EBE4),
-    maleBadge = Color(0xFF0369A1),
-    femaleBadge = Color(0xFFBE185D),
-    isDark = false
-)
-
-val WarmParchmentColors = VoiceReadColors(
-    background = Color(0xFFEEE1C6),
-    surface = Color(0xFFF8EEDB),
-    chromeSurface = Color(0xFFE5D4B5),
-    surfaceElevated = Color(0xFFE0CCA8),
-    textPrimary = Color(0xFF2B2118),
-    textSecondary = Color(0xFF7A664E),
-    accent = Color(0xFF9A4608),
-    accentSoft = Color(0xFFFAE6C3),
-    hairline = Color(0xFFD2BC95),
-    activeHighlightBg = Color(0xFFF6D9A5),
-    maleBadge = Color(0xFF0369A1),
-    femaleBadge = Color(0xFFBE185D),
-    isDark = false
-)
-
-val ObsidianNightColors = VoiceReadColors(
-    background = Color(0xFF0D0E12),
-    surface = Color(0xFF161922),
-    chromeSurface = Color(0xFF141720),
-    surfaceElevated = Color(0xFF202533),
-    textPrimary = Color(0xFFEAE6DF),
-    textSecondary = Color(0xFF9CA3AF),
-    accent = Color(0xFF2DD4BF),
-    accentSoft = Color(0xFF13332F),
-    hairline = Color(0xFF272D3E),
-    activeHighlightBg = Color(0xFF173D38),
-    maleBadge = Color(0xFF38BDF8),
-    femaleBadge = Color(0xFFF472B6),
-    isDark = true
-)
-
-val LocalVoiceReadColors = staticCompositionLocalOf { MorningPaperColors }
-
-private val EditorialTypography = Typography(
-    headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        letterSpacing = (-0.5).sp
-    ),
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 19.sp,
-        letterSpacing = (-0.2).sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 15.5.sp
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 17.sp,
-        lineHeight = 29.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 21.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        letterSpacing = 0.2.sp
+internal fun palette(
+    background: Color,
+    surface: Color,
+    chromeSurface: Color,
+    surfaceElevated: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accent: Color,
+    onAccent: Color,
+    accentSoft: Color,
+    hairline: Color,
+    activeHighlightBg: Color,
+    pattern: Color,
+    patternAlt: Color,
+    isDark: Boolean,
+    onHighlight: Color = textPrimary
+): VoiceReadColors {
+    // the shared signal colours, nudged until they can be read on this theme's cards
+    fun signal(light: Long, dark: Long) = Color(if (isDark) dark else light).readableOn(surface).readableOn(background)
+    return VoiceReadColors(
+        background = background,
+        surface = surface,
+        chromeSurface = chromeSurface,
+        surfaceElevated = surfaceElevated,
+        textPrimary = textPrimary,
+        textSecondary = textSecondary,
+        accent = accent,
+        onAccent = onAccent,
+        accentSoft = accentSoft,
+        hairline = hairline,
+        activeHighlightBg = activeHighlightBg,
+        onHighlight = onHighlight,
+        maleBadge = signal(0xFF0369A1, 0xFF38BDF8),
+        femaleBadge = signal(0xFFBE185D, 0xFFF472B6),
+        success = signal(0xFF047857, 0xFF6EE7B7),
+        warning = signal(0xFF9A5B00, 0xFFF5B84B),
+        danger = signal(0xFFB3261E, 0xFFFF8A80),
+        pattern = pattern,
+        patternAlt = patternAlt,
+        isDark = isDark
     )
-)
+}
+
+/** WCAG contrast ratio between two opaque colours, 1 to 21. */
+fun contrast(a: Color, b: Color): Float {
+    val la = a.luminance() + 0.05f
+    val lb = b.luminance() + 0.05f
+    return if (la > lb) la / lb else lb / la
+}
+
+/**
+ * This colour, moved towards black or white only as far as needed to be read on [ground]. Character
+ * colours come from the book, not from the theme, so some would disappear without it.
+ */
+fun Color.readableOn(ground: Color, ratio: Float = 4.5f): Color {
+    if (contrast(this, ground) >= ratio) return this
+    val end = if (contrast(Color.Black, ground) > contrast(Color.White, ground)) Color.Black else Color.White
+    for (step in 1..20) {
+        val moved = lerp(this, end, step / 20f)
+        if (contrast(moved, ground) >= ratio) return moved
+    }
+    return end
+}
+
+val LocalVoiceReadColors = staticCompositionLocalOf { Palettes.MORNING_PAPER_LIGHT }
+val LocalAppTheme = staticCompositionLocalOf { AppTheme.MORNING_PAPER }
+
+/** The fonts, corners and lines of the theme in use. */
+val themeStyle: ThemeStyle
+    @Composable @ReadOnlyComposable get() = LocalAppTheme.current.style
+
+/** The shape of a card, chip or button that is [radius] round in the original design. */
+@Composable
+@ReadOnlyComposable
+fun themeShape(radius: Dp): Shape = themeStyle.shape(radius)
 
 @Composable
-fun VoiceReadTheme(
-    mode: ReaderThemeMode = ReaderThemeMode.MORNING_PAPER,
-    content: @Composable () -> Unit
-) {
-    val palette = when (mode) {
-        ReaderThemeMode.MORNING_PAPER -> MorningPaperColors
-        ReaderThemeMode.WARM_PARCHMENT -> WarmParchmentColors
-        ReaderThemeMode.OBSIDIAN_NIGHT -> ObsidianNightColors
+@ReadOnlyComposable
+fun themeBorder(width: Dp, color: Color = LocalVoiceReadColors.current.hairline): BorderStroke =
+    BorderStroke(maxOf(width, themeStyle.borderWidth), color)
+
+/** The size of a heading in the theme's display font. Some of them draw small for their size. */
+@Composable
+@ReadOnlyComposable
+fun displaySize(size: TextUnit): TextUnit = size * themeStyle.displayScale
+
+internal fun ThemeStyle.shape(radius: Dp): Shape = when (corners) {
+    Corners.ROUND -> RoundedCornerShape(radius * cornerScale)
+    Corners.CUT -> (radius * cornerScale).let { CutCornerShape(topStart = it, topEnd = 0.dp, bottomEnd = it, bottomStart = 0.dp) }
+}
+
+private fun typographyOf(style: ThemeStyle): Typography {
+    val ui = TextStyle(fontFamily = style.ui, letterSpacing = style.uiSpacing.em)
+    val control = ui.copy(fontFamily = style.controls)
+    val heading = TextStyle(
+        fontFamily = if (style.controls == style.ui) style.display else style.controls,
+        fontWeight = FontWeight.Bold
+    )
+    val base = Typography()
+    return base.copy(
+        headlineSmall = heading.copy(fontSize = 21.sp * style.displayScale, lineHeight = 27.sp * style.displayScale),
+        headlineMedium = heading.copy(fontSize = 24.sp * style.displayScale),
+        titleLarge = heading.copy(fontSize = 19.sp * style.displayScale),
+        titleMedium = control.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp),
+        titleSmall = control.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+        // every Text without a style of its own starts from this one
+        bodyLarge = ui.copy(fontWeight = FontWeight.Normal, fontSize = 17.sp, lineHeight = style.uiLineHeight),
+        bodyMedium = control.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 21.sp),
+        bodySmall = control.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 17.sp),
+        labelLarge = control.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+        labelMedium = control.copy(fontWeight = FontWeight.Medium, fontSize = 12.sp),
+        labelSmall = control.copy(fontWeight = FontWeight.Medium, fontSize = 11.sp)
+    )
+}
+
+@Composable
+fun VoiceReadTheme(theme: AppTheme, dark: Boolean, content: @Composable () -> Unit) {
+    val c = theme.colors(dark)
+    val style = theme.style
+    val scheme = remember(theme, dark) {
+        (if (dark) darkColorScheme() else lightColorScheme()).copy(
+            primary = c.accent,
+            onPrimary = c.onAccent,
+            primaryContainer = c.accentSoft,
+            onPrimaryContainer = c.accent,
+            secondary = c.accent,
+            onSecondary = c.onAccent,
+            secondaryContainer = c.accentSoft,
+            onSecondaryContainer = c.accent,
+            tertiary = c.accent,
+            onTertiary = c.onAccent,
+            background = c.background,
+            onBackground = c.textPrimary,
+            surface = c.surface,
+            onSurface = c.textPrimary,
+            surfaceVariant = c.surfaceElevated,
+            onSurfaceVariant = c.textSecondary,
+            surfaceTint = c.surface,
+            surfaceContainerLowest = c.surface,
+            surfaceContainerLow = c.surface,
+            surfaceContainer = c.surface,
+            surfaceContainerHigh = c.surface,
+            surfaceContainerHighest = c.surfaceElevated,
+            inverseSurface = c.textPrimary,
+            inverseOnSurface = c.background,
+            inversePrimary = c.accentSoft,
+            outline = c.textSecondary,
+            outlineVariant = c.hairline,
+            error = c.danger,
+            onError = c.surface
+        )
     }
-    val materialScheme = if (palette.isDark) {
-        darkColorScheme(
-            primary = palette.accent,
-            background = palette.background,
-            surface = palette.surface,
-            onPrimary = Color(0xFF0A1F1C),
-            onBackground = palette.textPrimary,
-            onSurface = palette.textPrimary
-        )
-    } else {
-        lightColorScheme(
-            primary = palette.accent,
-            background = palette.background,
-            surface = palette.surface,
-            onPrimary = Color.White,
-            onBackground = palette.textPrimary,
-            onSurface = palette.textPrimary
-        )
+    val typography = remember(theme) { typographyOf(style) }
+    val shapes = remember(theme) {
+        fun corner(r: Dp) = if (style.corners == Corners.CUT) {
+            CutCornerShape(r * style.cornerScale)
+        } else {
+            RoundedCornerShape(r * style.cornerScale)
+        }
+        Shapes(corner(6.dp), corner(8.dp), corner(12.dp), corner(18.dp), corner(26.dp))
     }
 
-    CompositionLocalProvider(LocalVoiceReadColors provides palette) {
-        MaterialTheme(
-            colorScheme = materialScheme,
-            typography = EditorialTypography,
-            content = content
-        )
+    CompositionLocalProvider(LocalVoiceReadColors provides c, LocalAppTheme provides theme) {
+        MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes, content = content)
     }
 }

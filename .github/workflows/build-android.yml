@@ -39,8 +39,8 @@ jobs:
       - name: Build ARM64 Release APK
         run: |
           chmod +x gradlew
-          # English fork: the unit tests of the two plain-Kotlin modules run first and stop the build if one fails
-          ./gradlew :core-book-engine:test :core-cast-analyzer:test :app:assembleRelease --no-daemon
+          # English fork: the unit tests (the app's draw every screen in every theme) run first and stop the build if one fails
+          ./gradlew :core-book-engine:test :core-cast-analyzer:test :app:testReleaseUnitTest :app:assembleRelease --no-daemon
 
       # English fork: the APK must carry both native libraries (speech engine, audio compression)
       - name: Check the tests ran and the native libraries are in the APK
@@ -48,8 +48,9 @@ jobs:
           python3 - <<'PY'
           import glob, sys, xml.etree.ElementTree as ET
           total = failed = 0
-          for f in glob.glob('core-*/build/test-results/test/*.xml'):
+          for f in glob.glob('core-*/build/test-results/test/*.xml') + glob.glob('app/build/test-results/testReleaseUnitTest/*.xml'):
               r = ET.parse(f).getroot()
+              print(f"  {r.get('name').split('.')[-1]}: {r.get('tests')} run, {r.get('failures')} failed, {r.get('errors')} errors, {r.get('skipped')} skipped")
               total += int(r.get('tests')); failed += int(r.get('failures')) + int(r.get('errors'))
           print(f"unit tests: {total} run, {failed} failed")
           sys.exit(1 if total == 0 or failed else 0)
@@ -59,6 +60,38 @@ jobs:
           for lib in libqwentts_jni.so libvoiceread_opus.so; do
             unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib" || { echo "missing from the APK: $lib"; exit 1; }
           done
+
+      - name: Upload pictures of the themes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theme-screenshots
+          path: app/build/theme-shots/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # a small overview in the log, for looking at a change without downloading anything
+      - name: Show the themes in the log
+        if: always() && contains(github.event.head_commit.message, '[shots]')
+        run: |
+          pip install --quiet pillow
+          python3 - <<'PY'
+          import base64, glob, io, os
+          from PIL import Image
+          for kind, cols in (('reader', 8), ('library', 8), ('theater', 6), ('picker', 4), ('models', 3)):
+              files = sorted(glob.glob(f'app/build/theme-shots/{kind}-*.png'))
+              if not files: continue
+              w = 300
+              ims = [Image.open(f).convert('RGB') for f in files]
+              ims = [i.resize((w, i.height * w // i.width), Image.LANCZOS) for i in ims]
+              h = ims[0].height; rows = -(-len(ims) // cols)
+              sheet = Image.new('RGB', (cols * (w + 6), rows * (h + 6)), '#888')
+              for n, i in enumerate(ims): sheet.paste(i, (n % cols * (w + 6), n // cols * (h + 6)))
+              b = io.BytesIO(); sheet.save(b, 'JPEG', quality=72)
+              print('SHEET', kind, ' '.join(os.path.basename(f)[:-4] for f in files))
+              s = base64.b64encode(b.getvalue()).decode()
+              for k in range(0, len(s), 4000): print('B64', kind, s[k:k + 4000])
+          PY
 
       - name: Prepare versioned APK
         id: apk

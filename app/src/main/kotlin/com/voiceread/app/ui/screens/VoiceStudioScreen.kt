@@ -25,7 +25,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
@@ -70,12 +69,17 @@ import com.voiceread.app.service.CompanionSettings
 import com.voiceread.app.service.RecorderUiState
 import com.voiceread.app.ui.components.FluidWaveformBars
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
+import com.voiceread.app.ui.theme.displaySize
+import com.voiceread.app.ui.theme.readableOn
+import com.voiceread.app.ui.theme.themeBorder
+import com.voiceread.app.ui.theme.themeShape
+import com.voiceread.app.ui.theme.themeStyle
 import com.voiceread.companion.CompanionClient
 import com.voiceread.companion.VoicePresets
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 data class PendingPurifiedDraft(
     val voiceId: String,
@@ -126,7 +130,6 @@ fun VoiceStudioScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
             .padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 16.dp, bottom = 114.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -136,7 +139,8 @@ fun VoiceStudioScreen(
                 Text(
                     text = "Voice Studio",
                     color = colors.textPrimary,
-                    fontSize = 26.sp,
+                    fontFamily = themeStyle.display,
+                    fontSize = displaySize(26.sp),
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.6).sp
                 )
@@ -152,7 +156,7 @@ fun VoiceStudioScreen(
         item {
             var barDragAccum by remember { mutableStateOf(0f) }
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = themeShape(18.dp),
                 color = colors.surfaceElevated,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -184,7 +188,7 @@ fun VoiceStudioScreen(
                     modes.forEachIndexed { idx, label ->
                         val active = pagerState.currentPage == idx
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = themeShape(14.dp),
                             color = if (active) colors.surface else Color.Transparent,
                             shadowElevation = if (active) 2.dp else 0.dp,
                             modifier = Modifier
@@ -256,7 +260,7 @@ fun VoiceStudioScreen(
                             modifier = Modifier
                                 .height(5.dp)
                                 .width(if (active) 18.dp else 6.dp)
-                                .clip(RoundedCornerShape(3.dp))
+                                .clip(themeShape(3.dp))
                                 .background(if (active) colors.accent else colors.hairline)
                         )
                     }
@@ -382,9 +386,9 @@ fun VoiceStudioScreen(
         if (recordedVoices.isEmpty()) {
             item {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = themeShape(16.dp),
                     color = colors.surface,
-                    border = BorderStroke(0.75.dp, colors.hairline),
+                    border = themeBorder(0.75.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -432,9 +436,9 @@ fun VoiceStudioScreen(
         if (importedVoices.isEmpty()) {
             item {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = themeShape(16.dp),
                     color = colors.surface,
-                    border = BorderStroke(0.75.dp, colors.hairline),
+                    border = themeBorder(0.75.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -498,18 +502,18 @@ private fun CaptureModeCard(
     }
     val btnColor by animateColorAsState(
         targetValue = when {
-            recorderState.isRecording -> Color(0xFFEF4444)
+            recorderState.isRecording -> colors.danger
             page == 0 -> colors.accent
-            page == 1 -> Color(0xFFE11D48)
+            page == 1 -> colors.danger
             else -> colors.accent
         },
         label = "captureBtn"
     )
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = themeShape(24.dp),
         color = colors.surface,
-        border = BorderStroke(0.8.dp, colors.hairline),
+        border = themeBorder(0.8.dp),
         shadowElevation = 3.dp,
         modifier = modifier
     ) {
@@ -535,7 +539,7 @@ private fun CaptureModeCard(
             FluidWaveformBars(
                 level = recorderState.liveLevel,
                 isActive = recorderState.isRecording,
-                barColor = if (recorderState.isRecording) Color(0xFFEF4444) else colors.accent,
+                barColor = if (recorderState.isRecording) colors.danger else colors.accent,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
@@ -589,7 +593,8 @@ private fun CaptureModeCard(
                             else -> Icons.Rounded.AudioFile
                         },
                         contentDescription = title,
-                        tint = Color.White,
+                        // the record button is red in every theme, the others are the accent
+                        tint = Color.White.readableOn(btnColor, 3f),
                         modifier = Modifier.size(30.dp)
                     )
                 }
@@ -606,7 +611,7 @@ private fun CaptureModeCard(
                 }
                 Text(
                     text = statusLine,
-                    color = if (recorderState.lastCaptureSilentWarning) Color(0xFFD97706) else colors.textSecondary,
+                    color = if (recorderState.lastCaptureSilentWarning) colors.warning else colors.textSecondary,
                     fontSize = 12.5.sp,
                     fontWeight = if (recorderState.isRecording) FontWeight.SemiBold else FontWeight.Normal
                 )
@@ -614,7 +619,7 @@ private fun CaptureModeCard(
                 if (page == 0 || page == 1) {
                     Spacer(Modifier.height(16.dp))
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = themeShape(20.dp),
                         color = if (isFloatingBallActive) colors.accentSoft else colors.surfaceElevated,
                         border = BorderStroke(
                             1.dp,
@@ -674,9 +679,9 @@ private fun DescribeVoiceCard(
     val canUsePc = pc != null && pc.address.isNotBlank()
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = themeShape(20.dp),
         color = colors.surface,
-        border = BorderStroke(0.75.dp, colors.hairline),
+        border = themeBorder(0.75.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -694,13 +699,13 @@ private fun DescribeVoiceCard(
                 VoicePresets.all.forEach { preset ->
                     val chosen = description == preset.description
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = themeShape(14.dp),
                         color = if (chosen) colors.accent else colors.surfaceElevated,
                         modifier = Modifier.clickable(enabled = !busy) { description = preset.description }
                     ) {
                         Text(
                             text = preset.label,
-                            color = if (chosen) Color.White else colors.textPrimary,
+                            color = if (chosen) colors.onAccent else colors.textPrimary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -792,7 +797,7 @@ private fun DraftSaveCard(
     var useFullbandRaw by remember(draft.voiceId) { mutableStateOf(defaultFullbandRaw) }
 
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = themeShape(22.dp),
         color = colors.surface,
         border = BorderStroke(1.2.dp, colors.accent.copy(alpha = 0.55f)),
         shadowElevation = 4.dp,
@@ -818,7 +823,7 @@ private fun DraftSaveCard(
                 // English fork: a described voice is one clean clip, so there is nothing to compare
                 val singleClip = draft.rawWavPath == draft.cleanWavPath
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = themeShape(14.dp),
                     color = if (playingClean) colors.accent else colors.accentSoft,
                     modifier = Modifier
                         .weight(1f)
@@ -832,21 +837,21 @@ private fun DraftSaveCard(
                         Icon(
                             if (playingClean) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                             null,
-                            tint = if (playingClean) Color.White else colors.accent,
+                            tint = if (playingClean) colors.onAccent else colors.accent,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = (if (singleClip) "Preview" else "Preview denoised") +
                                 " (${String.format("%.1fs", draft.durationSec)})",
-                            color = if (playingClean) Color.White else colors.accent,
+                            color = if (playingClean) colors.onAccent else colors.accent,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
                 if (!singleClip) Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = themeShape(14.dp),
                     color = if (playingRaw) colors.textPrimary else colors.surfaceElevated,
                     modifier = Modifier
                         .weight(0.85f)
@@ -860,13 +865,13 @@ private fun DraftSaveCard(
                         Icon(
                             if (playingRaw) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                             null,
-                            tint = if (playingRaw) Color.White else colors.textSecondary,
+                            tint = if (playingRaw) colors.onAccent else colors.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(3.dp))
                         Text(
                             text = "Preview 24 kHz original",
-                            color = if (playingRaw) Color.White else colors.textSecondary,
+                            color = if (playingRaw) colors.onAccent else colors.textSecondary,
                             fontSize = 12.5.sp
                         )
                     }
@@ -883,7 +888,7 @@ private fun DraftSaveCard(
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = themeShape(14.dp),
                     color = if (useFullbandRaw) colors.accent else colors.surfaceElevated,
                     modifier = Modifier
                         .weight(1f)
@@ -891,14 +896,14 @@ private fun DraftSaveCard(
                 ) {
                     Text(
                         text = "✨ 24 kHz original",
-                        color = if (useFullbandRaw) Color.White else colors.textSecondary,
+                        color = if (useFullbandRaw) colors.onAccent else colors.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = themeShape(14.dp),
                     color = if (!useFullbandRaw) colors.accent else colors.surfaceElevated,
                     modifier = Modifier
                         .weight(1f)
@@ -906,7 +911,7 @@ private fun DraftSaveCard(
                 ) {
                     Text(
                         text = "🔇 Denoised",
-                        color = if (!useFullbandRaw) Color.White else colors.textSecondary,
+                        color = if (!useFullbandRaw) colors.onAccent else colors.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
@@ -921,7 +926,7 @@ private fun DraftSaveCard(
                 onValueChange = { customName = it },
                 label = { Text("Voice name") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = themeShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -941,13 +946,13 @@ private fun DraftSaveCard(
                         else -> colors.accent
                     }
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = themeShape(20.dp),
                         color = if (chosen) badgeColor else colors.surfaceElevated,
                         modifier = Modifier.clickable { selectedGender = code }
                     ) {
                         Text(
                             text = label,
-                            color = if (chosen) Color.White else colors.textSecondary,
+                            color = if (chosen) colors.onAccent else colors.textSecondary,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
@@ -962,7 +967,7 @@ private fun DraftSaveCard(
                 onValueChange = { refText = it },
                 label = { Text("Transcript of the clip (optional, improves the clone)") },
                 maxLines = 2,
-                shape = RoundedCornerShape(14.dp),
+                shape = themeShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -977,7 +982,7 @@ private fun DraftSaveCard(
                 }
                 Spacer(Modifier.width(8.dp))
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = themeShape(20.dp),
                     color = colors.accent,
                     modifier = Modifier.clickable {
                         onSave(customName.trim().ifEmpty { "Custom voice" }, selectedGender, refText.trim(), useFullbandRaw)
@@ -987,9 +992,9 @@ private fun DraftSaveCard(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Check, null, tint = colors.onAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("Save to voice library", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Save to voice library", color = colors.onAccent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1002,7 +1007,7 @@ private fun BuiltInVoiceItemCard(voice: VoiceProfileEntity) {
     val colors = LocalVoiceReadColors.current
     val sidLabel = if (voice.id.endsWith("sid1")) "SID 1" else "SID 0"
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = themeShape(18.dp),
         color = colors.accentSoft.copy(alpha = 0.45f),
         border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.35f)),
         modifier = Modifier.fillMaxWidth()
@@ -1021,7 +1026,8 @@ private fun BuiltInVoiceItemCard(voice: VoiceProfileEntity) {
                 Text(
                     text = voice.customName.take(1),
                     color = colors.accent,
-                    fontSize = 17.sp,
+                    fontFamily = themeStyle.display,
+                    fontSize = displaySize(17.sp),
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -1038,7 +1044,7 @@ private fun BuiltInVoiceItemCard(voice: VoiceProfileEntity) {
                     )
                     Spacer(Modifier.width(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = themeShape(8.dp),
                         color = colors.accent.copy(alpha = 0.16f)
                     ) {
                         Text(
@@ -1082,9 +1088,9 @@ private fun VoiceLibraryItemCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = themeShape(18.dp),
         color = colors.surface,
-        border = BorderStroke(0.75.dp, colors.hairline),
+        border = themeBorder(0.75.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1119,7 +1125,7 @@ private fun VoiceLibraryItemCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = themeShape(8.dp),
                         color = badgeColor.copy(alpha = 0.12f)
                     ) {
                         Text(
@@ -1174,13 +1180,13 @@ private fun EditVoiceDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("FEMALE" to "♀ Female", "MALE" to "♂ Male", "NEUTRAL" to "◎ Neutral").forEach { (code, label) ->
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = themeShape(16.dp),
                             color = if (gender == code) colors.accent else colors.surfaceElevated,
                             modifier = Modifier.clickable { gender = code }
                         ) {
                             Text(
                                 text = label,
-                                color = if (gender == code) Color.White else colors.textPrimary,
+                                color = if (gender == code) colors.onAccent else colors.textPrimary,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )

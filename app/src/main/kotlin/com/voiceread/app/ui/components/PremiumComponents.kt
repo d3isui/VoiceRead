@@ -47,13 +47,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voiceread.app.service.PlaybackUiState
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
+import com.voiceread.app.ui.theme.readableOn
+import com.voiceread.app.ui.theme.themeBorder
+import com.voiceread.app.ui.theme.themeShape
+import com.voiceread.app.ui.theme.themeStyle
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -79,7 +82,7 @@ fun EditorialBookCover(
     val pair = COVER_GRADIENTS[kotlin.math.abs(seed) % COVER_GRADIENTS.size]
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(themeShape(14.dp))
             .background(Brush.linearGradient(pair))
     ) {
         // 左侧书脊微弱装订线
@@ -102,7 +105,7 @@ fun EditorialBookCover(
             Text(
                 text = title,
                 color = Color(0xFFFAF8F5),
-                fontFamily = FontFamily.Serif,
+                fontFamily = themeStyle.display,
                 fontWeight = FontWeight.Bold,
                 fontSize = 17.sp,
                 lineHeight = 23.sp,
@@ -267,9 +270,9 @@ fun MiniPlayerCapsule(
         modifier = modifier
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = themeShape(28.dp),
             color = colors.surface.copy(alpha = 0.96f),
-            border = BorderStroke(0.75.dp, colors.hairline),
+            border = themeBorder(0.75.dp),
             shadowElevation = 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -284,13 +287,13 @@ fun MiniPlayerCapsule(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(Color(playback.currentCharacterColor).copy(alpha = 0.16f)),
+                        .background(Color(playback.currentCharacterColor).readableOn(colors.surface, 3f).copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.GraphicEq,
                         contentDescription = null,
-                        tint = Color(playback.currentCharacterColor),
+                        tint = Color(playback.currentCharacterColor).readableOn(colors.surface, 3f),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -325,7 +328,7 @@ fun MiniPlayerCapsule(
                     Icon(
                         imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = "Play or pause",
-                        tint = Color.White,
+                        tint = colors.onAccent,
                         modifier = Modifier.size(20.dp)
                     )
                 }

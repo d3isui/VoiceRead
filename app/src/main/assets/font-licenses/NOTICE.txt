@@ -1,0 +1,5 @@
+The fonts used by the app's themes come from https://github.com/google/fonts. Their licences are
+in this folder: SIL Open Font License 1.1, except Special Elite (Apache License 2.0).
+
+Changed for this app: every font except Lora and Milonga was reduced to Latin letters and
+punctuation, and variable fonts to the weights the app uses. Lora and Milonga are unchanged.

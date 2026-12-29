@@ -1,6 +1,5 @@
 package com.voiceread.app.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -20,14 +19,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,7 +46,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -58,8 +56,15 @@ import androidx.compose.ui.unit.sp
 import com.voiceread.app.data.Ao3Sources
 import com.voiceread.app.data.BookEntity
 import com.voiceread.app.data.WorkDetailsStore
+import com.voiceread.app.service.Appearance
+import com.voiceread.app.ui.components.AppearanceSheet
 import com.voiceread.app.ui.components.EditorialBookCover
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
+import com.voiceread.app.ui.theme.displaySize
+import com.voiceread.app.ui.theme.themeBorder
+import com.voiceread.app.ui.theme.themeGloss
+import com.voiceread.app.ui.theme.themeShape
+import com.voiceread.app.ui.theme.themeStyle
 import com.voiceread.book.SeriesGroup
 import com.voiceread.book.SeriesShelf
 import com.voiceread.book.WorkDetails
@@ -79,9 +84,13 @@ fun BookshelfScreen(
     onOpenBook: (BookEntity) -> Unit,
     onOpenCast: (BookEntity) -> Unit,
     onDeleteBook: (BookEntity) -> Unit,
+    // English fork: theme and dark mode
+    appearance: Appearance = Appearance(),
+    onChangeAppearance: (Appearance) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalVoiceReadColors.current
+    var showAppearance by remember { mutableStateOf(false) }
     var showAo3Dialog by remember { mutableStateOf(false) }
     var ao3Link by remember { mutableStateOf("") }
     var showPasteDialog by remember { mutableStateOf(false) }
@@ -252,10 +261,13 @@ fun BookshelfScreen(
         )
     }
 
+    if (showAppearance) {
+        AppearanceSheet(appearance, onChange = onChangeAppearance, onDismiss = { showAppearance = false })
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
             .padding(horizontal = 20.dp)
     ) {
         Spacer(Modifier.height(16.dp))
@@ -264,13 +276,14 @@ fun BookshelfScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "VoiceRead",
                     color = colors.textPrimary,
-                    fontSize = 28.sp,
+                    fontFamily = themeStyle.display,
+                    fontSize = displaySize(28.sp),
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.8).sp
+                    letterSpacing = (-0.3).sp
                 )
                 Text(
                     text = "Offline audiobooks in your own voices",
@@ -278,18 +291,21 @@ fun BookshelfScreen(
                     fontSize = 12.5.sp
                 )
             }
+            IconButton(onClick = { showAppearance = true }) {
+                Icon(Icons.Rounded.Palette, "Appearance", tint = colors.textPrimary)
+            }
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = themeShape(24.dp),
                 color = colors.accent,
                 modifier = Modifier.clickable(enabled = !isImporting, onClick = onImportBookClick)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier.themeGloss().padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Add, null, tint = colors.onAccent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Import book", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Import", color = colors.onAccent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -301,7 +317,7 @@ fun BookshelfScreen(
                 "Paste text" to { showPasteDialog = true }
             ).forEach { (label, open) ->
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = themeShape(16.dp),
                     color = colors.accentSoft,
                     modifier = Modifier
                         .weight(1f)
@@ -323,7 +339,7 @@ fun BookshelfScreen(
         if (isImporting) {
             Spacer(Modifier.height(14.dp))
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = themeShape(16.dp),
                 color = colors.accentSoft,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -378,7 +394,8 @@ fun BookshelfScreen(
                     Text(
                         text = "Your library is empty",
                         color = colors.textPrimary,
-                        fontSize = 17.sp,
+                        fontFamily = themeStyle.display,
+                        fontSize = displaySize(17.sp),
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(Modifier.height(8.dp))
@@ -390,13 +407,13 @@ fun BookshelfScreen(
                     )
                     Spacer(Modifier.height(22.dp))
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = themeShape(24.dp),
                         color = colors.accent,
                         modifier = Modifier.clickable(onClick = onImportBookClick)
                     ) {
                         Text(
                             text = "Import your first EPUB / TXT",
-                            color = Color.White,
+                            color = colors.onAccent,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp)
@@ -496,13 +513,13 @@ fun BookshelfScreen(
 private fun ShelfChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val colors = LocalVoiceReadColors.current
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = themeShape(16.dp),
         color = if (selected) colors.accent else colors.surfaceElevated,
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else colors.textPrimary,
+            color = if (selected) colors.onAccent else colors.textPrimary,
             fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
@@ -525,7 +542,8 @@ private fun SeriesHeader(group: SeriesGroup, onOpenSeries: () -> Unit) {
         Text(
             text = group.name,
             color = colors.textPrimary,
-            fontSize = 17.sp,
+            fontFamily = themeStyle.display,
+            fontSize = displaySize(17.sp),
             fontWeight = FontWeight.Bold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -644,9 +662,9 @@ private fun BookCardRow(
     } else 0f
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = themeShape(20.dp),
         color = colors.surface,
-        border = BorderStroke(0.75.dp, colors.hairline),
+        border = themeBorder(0.75.dp),
         shadowElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -670,7 +688,8 @@ private fun BookCardRow(
                     Text(
                         text = book.title,
                         color = colors.textPrimary,
-                        fontSize = 16.5.sp,
+                        fontFamily = themeStyle.display,
+                        fontSize = displaySize(16.5.sp),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -756,7 +775,7 @@ private fun BookCardRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = themeShape(14.dp),
                         color = colors.accentSoft,
                         modifier = Modifier.clickable(onClick = onOpenCast)
                     ) {
@@ -788,7 +807,7 @@ private fun BookCardRow(
                     ) {
                         if (canCheckForChapters) {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = themeShape(14.dp),
                                 color = colors.surfaceElevated,
                                 modifier = Modifier.clickable(enabled = checkEnabled, onClick = onCheckForChapters)
                             ) {
@@ -809,7 +828,7 @@ private fun BookCardRow(
                         }
                         if (details != null) {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = themeShape(14.dp),
                                 color = colors.surfaceElevated,
                                 modifier = Modifier.clickable(onClick = onShowDetails)
                             ) {
@@ -832,7 +851,7 @@ private fun BookCardRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(themeShape(2.dp))
                 )
             }
         }

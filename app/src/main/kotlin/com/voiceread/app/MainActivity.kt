@@ -32,11 +32,11 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -53,7 +53,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
@@ -77,7 +76,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -95,6 +93,8 @@ import com.voiceread.app.data.BookChapterEntity
 import com.voiceread.app.data.BookCharacterEntity
 import com.voiceread.app.data.BookEntity
 import com.voiceread.app.data.VoiceProfileEntity
+import com.voiceread.app.service.Appearance
+import com.voiceread.app.service.AppearanceSettings
 import com.voiceread.app.service.FloatingRecorderService
 import com.voiceread.app.service.VoiceRecorderService
 import com.voiceread.app.ui.screens.BookshelfScreen
@@ -103,19 +103,23 @@ import com.voiceread.app.ui.screens.ModelHubScreen
 import com.voiceread.app.ui.screens.PendingPurifiedDraft
 import com.voiceread.app.ui.screens.ReaderScreen
 import com.voiceread.app.ui.screens.VoiceStudioScreen
+import com.voiceread.app.ui.theme.DarkMode
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
-import com.voiceread.app.ui.theme.ReaderThemeMode
 import com.voiceread.app.ui.theme.VoiceReadTheme
+import com.voiceread.app.ui.theme.themeBackdrop
+import com.voiceread.app.ui.theme.themeBorder
+import com.voiceread.app.ui.theme.themeGloss
+import com.voiceread.app.ui.theme.themeShape
 import com.voiceread.cast.ScriptLine
 import com.voiceread.purify.PurifySubprocessService
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
-import java.util.UUID
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     BOOKSHELF("Library", Icons.Rounded.AutoStories),
@@ -144,7 +148,6 @@ class MainActivity : ComponentActivity() {
 
     private val activeTabState = MutableStateFlow(MainTab.BOOKSHELF)
     private val subRouteState = MutableStateFlow<SubRoute>(SubRoute.None)
-    private val themeModeState = MutableStateFlow(ReaderThemeMode.MORNING_PAPER)
 
     private val isImportingBookState = MutableStateFlow(false)
     private val importBookStatusState = MutableStateFlow("")
@@ -260,8 +263,12 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val themeMode by themeModeState.collectAsState()
-            val isDark = themeMode == ReaderThemeMode.OBSIDIAN_NIGHT
+            val appearance by AppearanceSettings.of(this).state.collectAsState()
+            val isDark = when (appearance.darkMode) {
+                DarkMode.SYSTEM -> isSystemInDarkTheme()
+                DarkMode.LIGHT -> false
+                DarkMode.DARK -> true
+            }
 
             SideEffect {
                 enableEdgeToEdge(
@@ -278,7 +285,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            VoiceReadTheme(mode = themeMode) {
+            VoiceReadTheme(theme = appearance.theme, dark = isDark) {
                 VoiceReadRootHost()
             }
         }
@@ -763,7 +770,7 @@ class MainActivity : ComponentActivity() {
 
         val activeTab by activeTabState.collectAsState()
         val subRoute by subRouteState.collectAsState()
-        val themeMode by themeModeState.collectAsState()
+        val appearance by AppearanceSettings.of(this).state.collectAsState()
 
         val books by appInstance.repository.booksFlow.collectAsState(initial = emptyList())
         val voices by appInstance.repository.voicesFlow.collectAsState(initial = emptyList())
@@ -821,7 +828,7 @@ class MainActivity : ComponentActivity() {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.background)
+                .themeBackdrop()
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -1004,7 +1011,7 @@ class MainActivity : ComponentActivity() {
                             playbackState = playbackState,
                             modelPacks = modelPacks,
                             activeTtsEngineId = activeTtsEngineId,
-                            themeMode = themeMode,
+                            appearance = appearance,
                             onBack = { subRouteState.value = SubRoute.None },
                             onOpenCast = { subRouteState.value = SubRoute.CastMapping(route.bookId, returnToReader = true) },
                             onSelectTtsEngine = { packId ->
@@ -1013,7 +1020,7 @@ class MainActivity : ComponentActivity() {
                                 val label = com.voiceread.app.service.ModelDownloadManager.displayNameForEngine(packId)
                                 emitMessage("Switched to $label")
                             },
-                            onChangeTheme = { themeModeState.value = it },
+                            onChangeAppearance = { AppearanceSettings.of(this@MainActivity).set(it) },
                             onChangeLang = { appInstance.playbackController.setLanguageOverride(it) },
                             onChangeSpeed = { spd ->
                                 appInstance.playbackController.setPlaybackSpeed(spd)
@@ -1171,6 +1178,8 @@ class MainActivity : ComponentActivity() {
                             isImporting = isImporting,
                             importStatus = importStatus,
                             onImportBookClick = onImportBook,
+                            appearance = AppearanceSettings.of(this@MainActivity).state.collectAsState().value,
+                            onChangeAppearance = { AppearanceSettings.of(this@MainActivity).set(it) },
                             onImportAo3Link = onImportAo3Link,
                             onImportPastedText = onImportPastedText,
                             onUpdateFromAo3 = onUpdateFromAo3,
@@ -1243,11 +1252,11 @@ class MainActivity : ComponentActivity() {
         playbackState: com.voiceread.app.service.PlaybackUiState,
         modelPacks: List<com.voiceread.app.service.ModelPackUiState>,
         activeTtsEngineId: String,
-        themeMode: ReaderThemeMode,
+        appearance: Appearance,
         onBack: () -> Unit,
         onOpenCast: () -> Unit,
         onSelectTtsEngine: (String) -> Unit,
-        onChangeTheme: (ReaderThemeMode) -> Unit,
+        onChangeAppearance: (Appearance) -> Unit,
         onChangeLang: (String) -> Unit,
         onChangeSpeed: (Float) -> Unit,
         onChangeDspPreset: (String) -> Unit,
@@ -1371,7 +1380,7 @@ class MainActivity : ComponentActivity() {
             scriptLines = scriptLines,
             characters = characters,
             playback = playbackState,
-            themeMode = themeMode,
+            appearance = appearance,
             chapterCachedCount = chapterCachedCount,
             activeTtsEngineId = if (companionState.isUsable) {
                 com.voiceread.app.service.ModelDownloadManager.PACK_TTS_PC
@@ -1453,7 +1462,7 @@ class MainActivity : ComponentActivity() {
                     emitMessage("Speaker updated for this line")
                 }
             },
-            onChangeTheme = onChangeTheme,
+            onChangeAppearance = onChangeAppearance,
             onChangeLangOverride = onChangeLang,
             onChangeSpeed = onChangeSpeed,
             onChangeDspPreset = onChangeDspPreset,
@@ -1572,9 +1581,9 @@ class MainActivity : ComponentActivity() {
         var dragChangedTab by remember { mutableStateOf(false) }
 
         Surface(
-            shape = RoundedCornerShape(30.dp),
+            shape = themeShape(30.dp),
             color = colors.chromeSurface.copy(alpha = 0.96f),
-            border = BorderStroke(0.8.dp, colors.hairline),
+            border = themeBorder(0.8.dp),
             shadowElevation = 6.dp,
             modifier = Modifier
                 .width(304.dp)
@@ -1619,6 +1628,7 @@ class MainActivity : ComponentActivity() {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
+                    .themeGloss()
                     .padding(horizontal = 6.dp, vertical = 5.dp)
             ) {
                 val slotWidth = maxWidth / tabs.size
@@ -1634,7 +1644,7 @@ class MainActivity : ComponentActivity() {
                         .offset(x = indicatorOffset)
                         .width(slotWidth)
                         .fillMaxHeight()
-                        .background(colors.accentSoft, RoundedCornerShape(22.dp))
+                        .background(colors.accentSoft, themeShape(22.dp))
                 )
 
                 Row(

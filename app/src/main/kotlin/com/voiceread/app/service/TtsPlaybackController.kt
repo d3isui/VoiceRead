@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.os.DeadObjectException
@@ -31,9 +32,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -120,6 +123,8 @@ class TtsPlaybackController(
         private const val BUILTIN_CUSTOM_VOICE_SID1_NAME = "Built-in female voice 2 (Chinese)"
         private const val PREBUFFER_FAST_SEC = 0.6f
         private const val PREBUFFER_QWEN_SEC = 3.5f
+        private const val HIGHLIGHT_POLL_MS = 25L
+        private const val STAMP_AGE_NANOS = 200_000_000L
 
         val BUILTIN_CUSTOM_VOICE_SID0 = VoiceProfileEntity(
             id = BUILTIN_CUSTOM_VOICE_SID0_ID,
@@ -192,8 +197,9 @@ class TtsPlaybackController(
     private var playbackJob: Job? = null
     private var precacheJob: Job? = null
     private var prewarmJob: Job? = null
-    private var audioTrack: AudioTrack? = null
-    private var audioTrackSampleRate: Int = 0
+    @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var audioTrackSampleRate: Int = 0
+    @Volatile private var trackSpeed: Float = 1f
 
     private val builtinCustomVoice = BUILTIN_CUSTOM_VOICE_SID0
 
@@ -336,6 +342,7 @@ class TtsPlaybackController(
         val speed = if (isCustomVits) 1.0f else _state.value.playbackSpeed.coerceIn(0.65f, 1.80f)
         runCatching {
             track.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1.0f)
+            trackSpeed = speed
         }
     }
 
@@ -605,35 +612,87 @@ class TtsPlaybackController(
                 var prebufSamples = 0
                 var prebufTarget = 0
                 var isPrebuffering = false
-                var activeLineMeta: PlaybackPacket.LineStarted? = null
 
                 fun applyLineMeta(meta: PlaybackPacket.LineStarted) {
                     val cacheBadge = if (meta.fromCache) " · cached" else ""
-                    _state.value = _state.value.copy(
-                        currentLineOrder = meta.lineOrder,
-                        currentLineText = meta.text,
-                        currentCharacterId = meta.characterId,
-                        currentCharacterName = meta.characterName,
-                        currentVoiceName = meta.voiceName,
-                        currentCharacterColor = meta.colorHex,
-                        currentLineFromCache = meta.fromCache,
-                        statusHint = "Reading · ${meta.characterName} (${meta.voiceName}$cacheBadge)"
-                    )
+                    _state.update {
+                        it.copy(
+                            currentLineOrder = meta.lineOrder,
+                            currentLineText = meta.text,
+                            currentCharacterId = meta.characterId,
+                            currentCharacterName = meta.characterName,
+                            currentVoiceName = meta.voiceName,
+                            currentCharacterColor = meta.colorHex,
+                            currentLineFromCache = meta.fromCache,
+                            statusHint = "Reading · ${meta.characterName} (${meta.voiceName}$cacheBadge)"
+                        )
+                    }
                     launch { onProgressUpdated(bookId, chapterIndex, meta.lineOrder) }
                 }
 
-                fun writeAudioChunkBlocking(chunk: PlaybackPacket.AudioChunk) {
-                    ensureAudioTrackStarted(chunk.sampleRate)
-                    val track = audioTrack ?: return
-                    track.write(chunk.pcm, 0, chunk.pcm.size, AudioTrack.WRITE_BLOCKING)
+                // English fork: the highlight follows what is heard. Sentences are marked on this
+                // timeline as they are queued, and shown when the track has played that far.
+                val timeline = SpeechTimeline<PlaybackPacket.LineStarted>()
+
+                fun showHeardLine() = synchronized(timeline) {
+                    val heard = heardFrame()
+                    if (isActive) timeline.reached(heard)?.let { applyLineMeta(it) }
                 }
 
-                fun flushPrebuffer() {
+                val follower = launch {
+                    while (isActive) {
+                        showHeardLine()
+                        delay(HIGHLIGHT_POLL_MS)
+                    }
+                }
+
+                /**
+                 * Waits until everything queued has been heard. Silence is fed in behind it: a track
+                 * that holds less than its starting amount would otherwise never play at all.
+                 */
+                suspend fun playOut() {
+                    val end = timeline.written
+                    if (audioTrack == null || end <= 0L) return
+                    val sr = audioTrackSampleRate.coerceAtLeast(1)
+                    val silence = FloatArray(sr / 20)
+                    val waitMs = (end - heardFrame()).coerceAtLeast(0L) * 1000L / sr * 2 + 3_000L
+                    val giveUpAt = SystemClock.elapsedRealtime() + waitMs
+                    while (isActive && heardFrame() < end && SystemClock.elapsedRealtime() < giveUpAt) {
+                        val wrote = runCatching {
+                            audioTrack?.write(silence, 0, silence.size, AudioTrack.WRITE_NON_BLOCKING) ?: -1
+                        }.getOrDefault(-1)
+                        if (wrote < 0) break
+                        delay(HIGHLIGHT_POLL_MS)
+                    }
+                    if (isActive) showHeardLine()
+                }
+
+                suspend fun writeAudioChunkBlocking(chunk: PlaybackPacket.AudioChunk) {
+                    if (audioTrack != null && audioTrackSampleRate != trackRate(chunk.sampleRate)) {
+                        // a new track is needed, and making it throws away what the old one still holds
+                        playOut()
+                        if (!isActive) return
+                        timeline.trackReplaced()
+                    }
+                    ensureAudioTrackStarted(chunk.sampleRate)
+                    val track = audioTrack ?: return
+                    var off = 0
+                    while (off < chunk.pcm.size && isActive) {
+                        // in short pieces, so the count of queued frames keeps up with the track
+                        val n = minOf(audioTrackSampleRate / 10, chunk.pcm.size - off)
+                        timeline.beforeWrite(chunk.pcm, off, n, audioTrackSampleRate)
+                        val wrote = track.write(chunk.pcm, off, n, AudioTrack.WRITE_BLOCKING)
+                        if (wrote <= 0) return
+                        timeline.wrote(wrote)
+                        off += wrote
+                    }
+                }
+
+                suspend fun flushPrebuffer() {
                     if (pendingPrebuf.isEmpty()) {
                         isPrebuffering = false
                         return
                     }
-                    activeLineMeta?.let { applyLineMeta(it) }
                     for (buf in pendingPrebuf) {
                         if (!isActive) return
                         writeAudioChunkBlocking(buf)
@@ -649,9 +708,9 @@ class TtsPlaybackController(
                     when (pkt) {
                         is PlaybackPacket.LineStarted -> {
                             val needPrebuf = isFirstLine && !pkt.fromCache && pkt.prebufferSamples > 0
+                            val isOpeningLine = isFirstLine
                             isFirstLine = false
                             if (needPrebuf) {
-                                activeLineMeta = pkt
                                 isPrebuffering = true
                                 prebufTarget = pkt.prebufferSamples
                                 _state.value = _state.value.copy(
@@ -664,13 +723,12 @@ class TtsPlaybackController(
                                     currentLineFromCache = false,
                                     statusHint = "Buffering first line · ${pkt.characterName} (${pkt.voiceName})…"
                                 )
-                            } else if (isPrebuffering) {
-                                flushPrebuffer()
-                                activeLineMeta = pkt
-                                applyLineMeta(pkt)
+                                timeline.lineStarted(pkt)
                             } else {
-                                activeLineMeta = pkt
-                                applyLineMeta(pkt)
+                                if (isPrebuffering) flushPrebuffer()
+                                // the line that was tapped answers at once, the others wait for the voice
+                                if (isOpeningLine) applyLineMeta(pkt)
+                                timeline.lineStarted(pkt)
                             }
                         }
 
@@ -690,6 +748,7 @@ class TtsPlaybackController(
                             if (isPrebuffering && pendingPrebuf.isNotEmpty()) {
                                 flushPrebuffer()
                             }
+                            timeline.lineEnded()
                         }
 
                         PlaybackPacket.ChapterDone -> {
@@ -698,6 +757,9 @@ class TtsPlaybackController(
                         }
                     }
                 }
+                // the chapter is over when its last word has been heard, not when it has been queued
+                if (isActive) playOut()
+                follower.cancel()
             }
 
             var finishedNormally = true
@@ -1608,11 +1670,48 @@ class TtsPlaybackController(
         }
     }
 
+    private fun trackRate(sampleRate: Int): Int = sampleRate.takeIf { it in 8000..96000 } ?: DEFAULT_SAMPLE_RATE
+
+    /** What Android last said about the output, for [stampTrack] at [stampSpeed]. */
+    private val stamp = AudioTimestamp()
+    private var stampTrack: AudioTrack? = null
+    private var stampSpeed = 1f
+    private var stampKnown = false
+    private var stampReadAt = 0L
+
+    /** English fork: the frame of the current track that is coming out of the speaker now. */
+    private fun heardFrame(): Long = synchronized(stamp) {
+        val track = audioTrack ?: return 0L
+        runCatching {
+            val taken = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+            val now = System.nanoTime()
+            // asking is not free, so a few times a second; in between the figure is carried forward
+            if (track !== stampTrack || stampSpeed != trackSpeed || !stampKnown || now - stampReadAt > STAMP_AGE_NANOS) {
+                stampKnown = track.getTimestamp(stamp)
+                stampTrack = track
+                stampSpeed = trackSpeed
+                stampReadAt = now
+            }
+            SpeechTimeline.heardFrame(
+                stampFrame = if (stampKnown) stamp.framePosition else -1L,
+                stampNanos = stamp.nanoTime,
+                nowNanos = now,
+                sampleRate = audioTrackSampleRate,
+                speed = trackSpeed,
+                taken = taken
+            )
+        }.getOrDefault(0L)
+    }
+
     private fun releaseAudioTrack() {
         runCatching {
             audioTrack?.pause()
             audioTrack?.flush()
             audioTrack?.release()
+        }
+        synchronized(stamp) {
+            stampTrack = null
+            stampKnown = false
         }
         audioTrack = null
         audioTrackSampleRate = 0
@@ -1622,7 +1721,7 @@ class TtsPlaybackController(
      * 原生采样率自适应 AudioTrack：24kHz 与 44.1kHz 自动无损直通，切换采样率时平滑重建。
      */
     private fun ensureAudioTrackStarted(sampleRate: Int) {
-        val safeSr = sampleRate.takeIf { it in 8000..96000 } ?: DEFAULT_SAMPLE_RATE
+        val safeSr = trackRate(sampleRate)
         if (audioTrack != null && audioTrackSampleRate == safeSr) {
             applyTrackSpeed()
             return

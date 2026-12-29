@@ -1,8 +1,6 @@
 package com.voiceread.app.ui.screens
 
 import android.os.Debug
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -37,10 +34,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,13 +51,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voiceread.app.VoiceReadApp
-import com.voiceread.app.service.ModelDownloadManager
-import com.voiceread.app.service.OpusLineAudioCodec
-import com.voiceread.app.service.ModelPackCategory
 import com.voiceread.app.service.CompanionSettings
+import com.voiceread.app.service.ModelDownloadManager
+import com.voiceread.app.service.ModelPackCategory
 import com.voiceread.app.service.ModelPackUiState
+import com.voiceread.app.service.OpusLineAudioCodec
 import com.voiceread.app.service.PerfLog
 import com.voiceread.app.service.PerfSettings
+import com.voiceread.app.ui.theme.LocalVoiceReadColors
+import com.voiceread.app.ui.theme.displaySize
+import com.voiceread.app.ui.theme.themeBorder
+import com.voiceread.app.ui.theme.themeShape
+import com.voiceread.app.ui.theme.themeStyle
 import com.voiceread.companion.CompanionClient
 import com.voiceread.companion.CompanionDiscovery
 import com.voiceread.companion.FoundPc
@@ -68,7 +70,6 @@ import com.voiceread.companion.SavedPcs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.voiceread.app.ui.theme.LocalVoiceReadColors
 
 /**
  * 本地离线模型按需下载中心 + 四进程内存守护仪表盘。
@@ -101,7 +102,6 @@ fun ModelHubScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background)
             .padding(horizontal = 20.dp),
         contentPadding = PaddingValues(top = 16.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -111,7 +111,8 @@ fun ModelHubScreen(
                 Text(
                     text = "Models & memory",
                     color = colors.textPrimary,
-                    fontSize = 24.sp,
+                    fontFamily = themeStyle.display,
+                    fontSize = displaySize(24.sp),
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.5).sp
                 )
@@ -126,9 +127,9 @@ fun ModelHubScreen(
         // 四进程内存守护卡片
         item {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = themeShape(20.dp),
                 color = colors.surface,
-                border = BorderStroke(0.75.dp, colors.hairline),
+                border = themeBorder(0.75.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -144,13 +145,13 @@ fun ModelHubScreen(
                     } else {
                         String.format("%.1f MB", audioCacheBytes / (1024.0 * 1024.0))
                     }
-                    MemoryRow("Reader (:main)", "${mainPssMb} MB", Color(0xFF10B981))
+                    MemoryRow("Reader (:main)", "${mainPssMb} MB", colors.success)
                     MemoryRow("Active speech engine", activeTierLabel, colors.accent)
-                    MemoryRow("Voice cleanup (:purify)", "0 MB (stopped after use)", Color(0xFF10B981))
+                    MemoryRow("Voice cleanup (:purify)", "0 MB (stopped after use)", colors.success)
                     MemoryRow(
                         "Speech engine (:tts)",
                         if (ttsProcessAlive) "Running (stops 60 s after pause)" else "0 MB (unloaded)",
-                        if (ttsProcessAlive) Color(0xFFF59E0B) else Color(0xFF10B981)
+                        if (ttsProcessAlive) colors.warning else colors.success
                     )
                     Row(
                         modifier = Modifier
@@ -165,7 +166,7 @@ fun ModelHubScreen(
                             if (audioCacheBytes > 0L) {
                                 Spacer(Modifier.width(8.dp))
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = themeShape(10.dp),
                                     color = colors.surfaceElevated,
                                     modifier = Modifier.clickable(onClick = onClearAudioCache)
                                 ) {
@@ -183,7 +184,7 @@ fun ModelHubScreen(
                     if (ttsProcessAlive) {
                         Spacer(Modifier.height(10.dp))
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = themeShape(14.dp),
                             color = colors.accentSoft,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -228,9 +229,9 @@ fun ModelHubScreen(
         // 国内加速镜像切换
         item {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = themeShape(16.dp),
                 color = colors.surface,
-                border = BorderStroke(0.75.dp, colors.hairline),
+                border = themeBorder(0.75.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -312,9 +313,9 @@ private fun PcCompanionCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = themeShape(20.dp),
         color = colors.surface,
-        border = BorderStroke(0.75.dp, colors.hairline),
+        border = themeBorder(0.75.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -570,9 +571,9 @@ private fun SavedAudioCard(audioCacheBytes: Long) {
     }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = themeShape(20.dp),
         color = colors.surface,
-        border = BorderStroke(0.75.dp, colors.hairline),
+        border = themeBorder(0.75.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -647,9 +648,9 @@ private fun PerformanceCard(
     var copied by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = themeShape(20.dp),
         color = colors.surface,
-        border = BorderStroke(0.75.dp, colors.hairline),
+        border = themeBorder(0.75.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -667,7 +668,7 @@ private fun PerformanceCard(
                 PerfSettings.THREAD_CHOICES.forEach { n ->
                     val selected = state.threads == n
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = themeShape(14.dp),
                         color = if (selected) colors.accent else colors.accentSoft,
                         modifier = Modifier
                             .weight(1f)
@@ -684,7 +685,7 @@ private fun PerformanceCard(
                         ) {
                             Text(
                                 text = if (n == 0) "Auto" else n.toString(),
-                                color = if (selected) Color.White else colors.accent,
+                                color = if (selected) colors.onAccent else colors.accent,
                                 fontSize = 12.5.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                             )
@@ -818,9 +819,9 @@ private fun ModelPackCard(
 ) {
     val colors = LocalVoiceReadColors.current
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = themeShape(18.dp),
         color = colors.surface,
-        border = BorderStroke(if (isActiveEngine) 1.2.dp else 0.75.dp, if (isActiveEngine) colors.accent else colors.hairline),
+        border = themeBorder(if (isActiveEngine) 1.2.dp else 0.75.dp, if (isActiveEngine) colors.accent else colors.hairline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -830,7 +831,7 @@ private fun ModelPackCard(
                         Text(pack.title, color = colors.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.width(6.dp))
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = themeShape(8.dp),
                             color = if (pack.isRequired) colors.accentSoft else colors.surfaceElevated
                         ) {
                             Text(
@@ -857,7 +858,7 @@ private fun ModelPackCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(themeShape(3.dp))
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -873,7 +874,7 @@ private fun ModelPackCard(
                 ) {
                     Text(
                         text = pack.error ?: "Size ${pack.sizeLabel}",
-                        color = if (pack.error != null) Color(0xFFDC2626) else colors.textSecondary,
+                        color = if (pack.error != null) colors.danger else colors.textSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f)
                     )
@@ -881,12 +882,12 @@ private fun ModelPackCard(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (pack.category == ModelPackCategory.TTS_CORE) {
                                 if (isActiveEngine) {
-                                    Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.CheckCircle, null, tint = colors.success, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Active", color = Color(0xFF10B981), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Active", color = colors.success, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                                 } else {
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = themeShape(14.dp),
                                         color = colors.accentSoft,
                                         modifier = Modifier.clickable(onClick = onSelectEngine)
                                     ) {
@@ -900,9 +901,9 @@ private fun ModelPackCard(
                                     }
                                 }
                             } else {
-                                Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.CheckCircle, null, tint = colors.success, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Ready offline", color = Color(0xFF10B981), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Ready offline", color = colors.success, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                             IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Rounded.DeleteOutline, "Delete", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
@@ -910,7 +911,7 @@ private fun ModelPackCard(
                         }
                     } else {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = themeShape(16.dp),
                             color = colors.accent,
                             modifier = Modifier.clickable(onClick = onDownload)
                         ) {
@@ -921,13 +922,13 @@ private fun ModelPackCard(
                                 Icon(
                                     if (pack.isLocalImportOnly) Icons.Rounded.FolderOpen else Icons.Rounded.Download,
                                     null,
-                                    tint = Color.White,
+                                    tint = colors.onAccent,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     if (pack.isLocalImportOnly) "Import ZIP" else "Download",
-                                    color = Color.White,
+                                    color = colors.onAccent,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )

@@ -2,11 +2,13 @@ package com.voiceread.app.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,15 +22,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
@@ -68,7 +68,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,13 +77,23 @@ import com.voiceread.app.data.BookChapterEntity
 import com.voiceread.app.data.BookCharacterEntity
 import com.voiceread.app.data.BookEntity
 import com.voiceread.app.data.WorkDetailsStore
+import com.voiceread.app.service.Appearance
 import com.voiceread.app.service.ModelDownloadManager
 import com.voiceread.app.service.PlaybackUiState
 import com.voiceread.app.service.PronunciationStore
 import com.voiceread.app.service.TtsPlaybackController
+import com.voiceread.app.ui.components.AppearanceRow
+import com.voiceread.app.ui.components.AppearanceSheet
+import com.voiceread.app.ui.components.DarkModePicker
 import com.voiceread.app.ui.components.FluidWaveformBars
+import com.voiceread.app.ui.theme.LocalAppTheme
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
-import com.voiceread.app.ui.theme.ReaderThemeMode
+import com.voiceread.app.ui.theme.displaySize
+import com.voiceread.app.ui.theme.readableOn
+import com.voiceread.app.ui.theme.themeBorder
+import com.voiceread.app.ui.theme.themeGloss
+import com.voiceread.app.ui.theme.themeShape
+import com.voiceread.app.ui.theme.themeStyle
 import com.voiceread.book.PronunciationRule
 import com.voiceread.book.PronunciationRules
 import com.voiceread.book.SeriesShelf
@@ -105,7 +114,7 @@ fun ReaderScreen(
     scriptLines: List<ScriptLine>,
     characters: List<BookCharacterEntity>,
     playback: PlaybackUiState,
-    themeMode: ReaderThemeMode,
+    appearance: Appearance,
     chapterCachedCount: Int,
     activeTtsEngineId: String,
     downloadedEngines: List<Pair<String, String>>,
@@ -117,7 +126,7 @@ fun ReaderScreen(
     onTogglePrecacheChapter: () -> Unit,
     onSelectTtsEngine: (String) -> Unit,
     onOverrideLineSpeaker: (lineOrder: Int, characterId: String) -> Unit,
-    onChangeTheme: (ReaderThemeMode) -> Unit,
+    onChangeAppearance: (Appearance) -> Unit,
     onChangeLangOverride: (String) -> Unit,
     onChangeSpeed: (Float) -> Unit = {},
     onChangeDspPreset: (String) -> Unit = {},
@@ -131,12 +140,16 @@ fun ReaderScreen(
     onOpenBook: (bookId: String) -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
+    val style = themeStyle
     val haptics = LocalHapticFeedback.current
     val charColorMap = remember(characters) { characters.associate { it.characterId to Color(it.colorHex) } }
 
     var theaterMode by remember { mutableStateOf(initialTheaterMode) }
+    // the bars around the story: the theater view is dark in every theme
+    val page = if (theaterMode) LocalAppTheme.current.theater else colors
     var showTocSheet by remember { mutableStateOf(false) }
     var showTuneSheet by remember { mutableStateOf(false) }
+    var showAppearanceSheet by remember { mutableStateOf(false) }
     var selectedLineForAction by remember { mutableStateOf<ScriptLine?>(null) }
     var pickingSpeakerForLine by remember { mutableStateOf<ScriptLine?>(null) }
     // English fork: pronunciation fixes sheet. null = closed, otherwise the line it was opened from ("" for none)
@@ -161,7 +174,7 @@ fun ReaderScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (theaterMode) Color(0xFF0A0B10) else colors.background)
+            .background(if (theaterMode) page.background else Color.Transparent)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // 顶部极简浮栏
@@ -175,13 +188,13 @@ fun ReaderScreen(
                     Icon(
                         Icons.AutoMirrored.Rounded.ArrowBack,
                         "Back to library",
-                        tint = if (theaterMode) Color.White else colors.textPrimary
+                        tint = page.textPrimary
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = currentChapterTitle,
-                        color = if (theaterMode) Color.White else colors.textPrimary,
+                        color = page.textPrimary,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -189,14 +202,14 @@ fun ReaderScreen(
                     )
                     Text(
                         text = "${book.title} · cast of ${book.castTopX}",
-                        color = if (theaterMode) Color(0xFF94A3B8) else colors.textSecondary,
+                        color = page.textSecondary,
                         fontSize = 11.5.sp
                     )
                 }
                 // 伴读 ↔ 剧场 一键切换胶囊
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = if (theaterMode) Color(0xFF1E1B4B) else colors.accentSoft,
+                    shape = themeShape(18.dp),
+                    color = page.accentSoft,
                     modifier = Modifier.clickable {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         theaterMode = !theaterMode
@@ -209,13 +222,13 @@ fun ReaderScreen(
                         Icon(
                             if (theaterMode) Icons.AutoMirrored.Rounded.MenuBook else Icons.Rounded.Headphones,
                             null,
-                            tint = if (theaterMode) Color(0xFFA5B4FC) else colors.accent,
+                            tint = page.accent,
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = if (theaterMode) "Read" else "Theater",
-                            color = if (theaterMode) Color(0xFFA5B4FC) else colors.accent,
+                            color = page.accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -225,7 +238,7 @@ fun ReaderScreen(
                     Icon(
                         Icons.Rounded.Groups,
                         "Cast",
-                        tint = if (theaterMode) Color.White else colors.textPrimary
+                        tint = page.textPrimary
                     )
                 }
             }
@@ -256,8 +269,9 @@ fun ReaderScreen(
                             Text(
                                 text = currentChapterTitle,
                                 color = colors.textPrimary,
-                                fontFamily = FontFamily.Serif,
-                                fontSize = (fontSizeSp + 4f).sp,
+                                fontFamily = style.display,
+                                fontSize = displaySize((fontSizeSp + 4f).sp),
+                                lineHeight = displaySize((fontSizeSp + 4f).sp) * 1.25f,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(bottom = 12.dp)
                             )
@@ -265,13 +279,19 @@ fun ReaderScreen(
 
                         items(scriptLines, key = { it.lineOrder }) { line ->
                             val isActive = isCurrentBookPlaying && playback.currentLineOrder == line.lineOrder
-                            val roleColor = charColorMap[line.characterId] ?: colors.accent
+                            val lineGround by animateColorAsState(
+                                targetValue = if (isActive) colors.activeHighlightBg else colors.activeHighlightBg.copy(alpha = 0f),
+                                animationSpec = tween(140),
+                                label = "lineHighlight"
+                            )
+                            val roleColor = (charColorMap[line.characterId] ?: colors.accent)
+                                .readableOn(if (isActive) colors.activeHighlightBg else colors.background)
                             val isSelectedForMenu = selectedLineForAction?.lineOrder == line.lineOrder
 
                             Column {
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isActive) colors.activeHighlightBg else Color.Transparent,
+                                    shape = themeShape(12.dp),
+                                    color = lineGround,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
@@ -289,7 +309,7 @@ fun ReaderScreen(
                                                     .padding(top = 6.dp, end = 8.dp)
                                                     .width(3.dp)
                                                     .height(18.dp)
-                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .clip(themeShape(2.dp))
                                                     .background(roleColor)
                                             )
                                         }
@@ -304,10 +324,11 @@ fun ReaderScreen(
                                             }
                                             Text(
                                                 text = if (line.isDialogue) "“${line.text}”" else line.text,
-                                                color = colors.textPrimary,
-                                                fontFamily = FontFamily.Serif,
-                                                fontSize = fontSizeSp.sp,
-                                                lineHeight = (fontSizeSp * 1.65f).sp
+                                                color = if (isActive) colors.onHighlight else colors.textPrimary,
+                                                fontFamily = style.reader,
+                                                letterSpacing = 0.sp,
+                                                fontSize = (fontSizeSp * style.readerScale).sp,
+                                                lineHeight = (fontSizeSp * style.readerScale * style.readerLineHeight).sp
                                             )
                                         }
                                     }
@@ -326,7 +347,7 @@ fun ReaderScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Surface(
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = themeShape(16.dp),
                                             color = colors.accent,
                                             modifier = Modifier.clickable {
                                                 selectedLineForAction = null
@@ -335,14 +356,14 @@ fun ReaderScreen(
                                         ) {
                                             Text(
                                                 text = "▶ Play from here",
-                                                color = Color.White,
+                                                color = colors.onAccent,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                             )
                                         }
                                         Surface(
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = themeShape(16.dp),
                                             color = colors.surfaceElevated,
                                             modifier = Modifier.clickable {
                                                 selectedLineForAction = null
@@ -357,7 +378,7 @@ fun ReaderScreen(
                                             )
                                         }
                                         Surface(
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = themeShape(16.dp),
                                             color = colors.surfaceElevated,
                                             modifier = Modifier.clickable {
                                                 selectedLineForAction = null
@@ -385,7 +406,7 @@ fun ReaderScreen(
                             ) {
                                 if (currentChapterIndex > 0) {
                                     Surface(
-                                        shape = RoundedCornerShape(18.dp),
+                                        shape = themeShape(18.dp),
                                         color = colors.surfaceElevated,
                                         modifier = Modifier.clickable { onSelectChapter(currentChapterIndex - 1) }
                                     ) {
@@ -394,7 +415,7 @@ fun ReaderScreen(
                                 } else Spacer(Modifier.width(1.dp))
                                 if (currentChapterIndex + 1 < chapters.size) {
                                     Surface(
-                                        shape = RoundedCornerShape(18.dp),
+                                        shape = themeShape(18.dp),
                                         color = colors.accentSoft,
                                         modifier = Modifier.clickable { onSelectChapter(currentChapterIndex + 1) }
                                     ) {
@@ -418,8 +439,8 @@ fun ReaderScreen(
                 playback.precacheChapterIndex == currentChapterIndex
             val isChapterFullyCached = scriptLines.isNotEmpty() && chapterCachedCount >= scriptLines.size
             Surface(
-                color = if (theaterMode) Color(0xFF131622) else colors.chromeSurface,
-                border = BorderStroke(0.5.dp, if (theaterMode) Color(0xFF232838) else colors.hairline),
+                color = page.chromeSurface,
+                border = themeBorder(0.5.dp, page.hairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -434,7 +455,7 @@ fun ReaderScreen(
                             text = playback.statusHint.ifBlank {
                                 "Engine · ${ModelDownloadManager.shortLabelForEngine(activeTtsEngineId)}"
                             },
-                            color = if (theaterMode) Color(0xFFA5B4FC) else colors.accent,
+                            color = page.accent,
                             fontSize = 11.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -442,14 +463,14 @@ fun ReaderScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         val pillBg = when {
-                            isPrecachingThisChapter -> colors.accent
-                            isChapterFullyCached -> if (theaterMode) Color(0xFF064E3B) else Color(0xFFD1FAE5)
-                            else -> if (theaterMode) Color(0xFF1E293B) else colors.accentSoft
+                            isPrecachingThisChapter -> page.accent
+                            isChapterFullyCached -> page.surfaceElevated
+                            else -> page.accentSoft
                         }
                         val pillFg = when {
-                            isPrecachingThisChapter -> Color.White
-                            isChapterFullyCached -> if (theaterMode) Color(0xFF6EE7B7) else Color(0xFF047857)
-                            else -> if (theaterMode) Color(0xFFA5B4FC) else colors.accent
+                            isPrecachingThisChapter -> page.onAccent
+                            isChapterFullyCached -> page.success.readableOn(page.surfaceElevated)
+                            else -> page.accent
                         }
                         val pillText = when {
                             isPrecachingThisChapter -> "Caching ${playback.precacheDone}/${playback.precacheTotal}"
@@ -458,7 +479,7 @@ fun ReaderScreen(
                             else -> "Cache chapter"
                         }
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = themeShape(14.dp),
                             color = pillBg,
                             modifier = Modifier.clickable(enabled = !isChapterFullyCached || isPrecachingThisChapter) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -495,19 +516,20 @@ fun ReaderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = { showTocSheet = true }) {
-                            Icon(Icons.AutoMirrored.Rounded.List, "Contents", tint = if (theaterMode) Color.White else colors.textPrimary)
+                            Icon(Icons.AutoMirrored.Rounded.List, "Contents", tint = page.textPrimary)
                         }
                         IconButton(
                             enabled = currentChapterIndex > 0,
                             onClick = { onSelectChapter(currentChapterIndex - 1) }
                         ) {
-                            Icon(Icons.Rounded.SkipPrevious, "Previous chapter", tint = if (theaterMode) Color.White else colors.textPrimary)
+                            Icon(Icons.Rounded.SkipPrevious, "Previous chapter", tint = page.textPrimary)
                         }
                         Box(
                             modifier = Modifier
                                 .size(50.dp)
-                                .clip(CircleShape)
-                                .background(colors.accent)
+                                .clip(themeShape(25.dp))
+                                .background(page.accent)
+                                .themeGloss()
                                 .clickable {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (isCurrentBookPlaying && playback.isPlaying) {
@@ -524,7 +546,7 @@ fun ReaderScreen(
                             Icon(
                                 if (isCurrentBookPlaying && playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = "Play/Pause",
-                                tint = Color.White,
+                                tint = page.onAccent,
                                 modifier = Modifier.size(26.dp)
                             )
                         }
@@ -532,10 +554,10 @@ fun ReaderScreen(
                             enabled = currentChapterIndex + 1 < chapters.size,
                             onClick = { onSelectChapter(currentChapterIndex + 1) }
                         ) {
-                            Icon(Icons.Rounded.SkipNext, "Next chapter", tint = if (theaterMode) Color.White else colors.textPrimary)
+                            Icon(Icons.Rounded.SkipNext, "Next chapter", tint = page.textPrimary)
                         }
                         IconButton(onClick = { showTuneSheet = true }) {
-                            Icon(Icons.Rounded.Tune, "Display & language", tint = if (theaterMode) Color.White else colors.textPrimary)
+                            Icon(Icons.Rounded.Tune, "Display & language", tint = page.textPrimary)
                         }
                     }
                 }
@@ -547,7 +569,7 @@ fun ReaderScreen(
     if (showTocSheet) {
         ModalBottomSheet(onDismissRequest = { showTocSheet = false }, containerColor = colors.surface) {
             Column(modifier = Modifier.fillMaxHeight(0.75f).padding(horizontal = 20.dp)) {
-                Text("Contents (${chapters.size} chapters)", color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("Contents (${chapters.size} chapters)", color = colors.textPrimary, fontFamily = themeStyle.display, fontSize = displaySize(17.sp), fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 OfflineBookCard(
                     cachingThisBook = playback.isPrecaching && playback.precacheWholeBook && playback.precacheBookId == book.id,
@@ -563,7 +585,7 @@ fun ReaderScreen(
                     items(chapters, key = { it.chapterIndex }) { ch ->
                         val active = ch.chapterIndex == currentChapterIndex
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = themeShape(10.dp),
                             color = if (active) colors.accentSoft else Color.Transparent,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -599,27 +621,12 @@ fun ReaderScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("Display & reading language", color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ReaderThemeMode.entries.forEach { m ->
-                        val sel = m == themeMode
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (sel) colors.accent else colors.surfaceElevated,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onChangeTheme(m) }
-                        ) {
-                            Text(
-                                text = m.displayName,
-                                color = if (sel) Color.White else colors.textPrimary,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 10.dp)
-                            )
-                        }
-                    }
+                Text("Display & reading language", color = colors.textPrimary, fontFamily = themeStyle.display, fontSize = displaySize(17.sp), fontWeight = FontWeight.Bold)
+                AppearanceRow(appearance) {
+                    showTuneSheet = false
+                    showAppearanceSheet = true
                 }
+                DarkModePicker(appearance.darkMode) { onChangeAppearance(appearance.copy(darkMode = it)) }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -628,12 +635,12 @@ fun ReaderScreen(
                     Text("Text size (${fontSizeSp.toInt()}sp)", color = colors.textPrimary, fontSize = 14.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = themeShape(12.dp),
                             color = colors.surfaceElevated,
                             modifier = Modifier.clickable { fontSizeSp = (fontSizeSp - 1.5f).coerceAtLeast(14f) }
                         ) { Text(" A- ", modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), color = colors.textPrimary) }
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = themeShape(12.dp),
                             color = colors.surfaceElevated,
                             modifier = Modifier.clickable { fontSizeSp = (fontSizeSp + 1.5f).coerceAtMost(26f) }
                         ) { Text(" A+ ", modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), color = colors.textPrimary) }
@@ -645,7 +652,7 @@ fun ReaderScreen(
                         downloadedEngines.forEach { (engineId, label) ->
                             val sel = engineId == activeTtsEngineId
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = themeShape(14.dp),
                                 color = if (sel) colors.accent else colors.surfaceElevated,
                                 modifier = Modifier
                                     .weight(1f)
@@ -653,7 +660,7 @@ fun ReaderScreen(
                             ) {
                                 Text(
                                     text = label,
-                                    color = if (sel) Color.White else colors.textPrimary,
+                                    color = if (sel) colors.onAccent else colors.textPrimary,
                                     fontSize = 12.5.sp,
                                     fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                     textAlign = TextAlign.Center,
@@ -674,7 +681,7 @@ fun ReaderScreen(
                         voiceModes.forEach { (mode, label) ->
                             val sel = playback.customVoiceMode == mode
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = themeShape(14.dp),
                                 color = if (sel) colors.accent else colors.surfaceElevated,
                                 modifier = Modifier
                                     .weight(1f)
@@ -682,7 +689,7 @@ fun ReaderScreen(
                             ) {
                                 Text(
                                     text = label,
-                                    color = if (sel) Color.White else colors.textPrimary,
+                                    color = if (sel) colors.onAccent else colors.textPrimary,
                                     fontSize = 12.5.sp,
                                     fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                     textAlign = TextAlign.Center,
@@ -698,7 +705,7 @@ fun ReaderScreen(
                         val sel = kotlin.math.abs(playback.playbackSpeed - spd) < 0.03f
                         val spdLabel = if (spd == 1.0f) "1.0x" else if (spd == 1.25f) "1.25x" else "${spd}x"
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = themeShape(14.dp),
                             color = if (sel) colors.accent else colors.surfaceElevated,
                             modifier = Modifier
                                 .weight(1f)
@@ -706,7 +713,7 @@ fun ReaderScreen(
                         ) {
                             Text(
                                 text = spdLabel,
-                                color = if (sel) Color.White else colors.textPrimary,
+                                color = if (sel) colors.onAccent else colors.textPrimary,
                                 fontSize = 12.5.sp,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                 textAlign = TextAlign.Center,
@@ -720,7 +727,7 @@ fun ReaderScreen(
                     DspPreset.entries.forEach { preset ->
                         val sel = playback.dspPresetId == preset.id
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = themeShape(14.dp),
                             color = if (sel) colors.accent else colors.surfaceElevated,
                             modifier = Modifier
                                 .weight(1f)
@@ -728,7 +735,7 @@ fun ReaderScreen(
                         ) {
                             Text(
                                 text = preset.displayName,
-                                color = if (sel) Color.White else colors.textPrimary,
+                                color = if (sel) colors.onAccent else colors.textPrimary,
                                 fontSize = 12.5.sp,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                 textAlign = TextAlign.Center,
@@ -747,13 +754,13 @@ fun ReaderScreen(
                     items(langs) { (code, label) ->
                         val sel = playback.languageOverride == code
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = themeShape(16.dp),
                             color = if (sel) colors.accent else colors.surfaceElevated,
                             modifier = Modifier.clickable { onChangeLangOverride(code) }
                         ) {
                             Text(
                                 text = label,
-                                color = if (sel) Color.White else colors.textPrimary,
+                                color = if (sel) colors.onAccent else colors.textPrimary,
                                 fontSize = 12.5.sp,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                             )
@@ -761,7 +768,7 @@ fun ReaderScreen(
                     }
                 }
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = themeShape(14.dp),
                     color = colors.surfaceElevated,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -779,6 +786,10 @@ fun ReaderScreen(
         }
     }
 
+    if (showAppearanceSheet) {
+        AppearanceSheet(appearance, onChange = onChangeAppearance, onDismiss = { showAppearanceSheet = false })
+    }
+
     pronunciationFromLine?.let { fromLine ->
         PronunciationSheet(bookId = book.id, fromLine = fromLine, onDismiss = { pronunciationFromLine = null })
     }
@@ -792,7 +803,7 @@ fun ReaderScreen(
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
             ) {
-                Text("Change who speaks this line", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Change who speaks this line", color = colors.textPrimary, fontFamily = themeStyle.display, fontSize = displaySize(16.sp), fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 Text("“${line.text}”", color = colors.textSecondary, fontSize = 13.sp, maxLines = 2)
                 Spacer(Modifier.height(12.dp))
@@ -800,7 +811,7 @@ fun ReaderScreen(
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(260.dp)) {
                     items(choices, key = { it.characterId }) { ch ->
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = themeShape(14.dp),
                             color = if (ch.characterId == line.characterId) colors.accentSoft else colors.surfaceElevated,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -820,7 +831,7 @@ fun ReaderScreen(
                                         .background(Color(ch.colorHex).copy(alpha = 0.2f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(ch.canonicalName.take(1), color = Color(ch.colorHex), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(ch.canonicalName.take(1), color = Color(ch.colorHex).readableOn(colors.surfaceElevated), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
                                 Spacer(Modifier.width(10.dp))
                                 Text(ch.canonicalName, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -850,7 +861,7 @@ private fun NextInSeriesCard(bookId: String, onOpenBook: (String) -> Unit) {
 
     Spacer(Modifier.height(18.dp))
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = themeShape(16.dp),
         color = colors.surfaceElevated,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -911,7 +922,7 @@ private fun PronunciationSheet(bookId: String, fromLine: String, onDismiss: () -
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Pronunciation fixes", color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("Pronunciation fixes", color = colors.textPrimary, fontFamily = themeStyle.display, fontSize = displaySize(17.sp), fontWeight = FontWeight.Bold)
             Text(
                 "Tell the voice how to say a name or word. The page keeps the book's spelling. " +
                     "Lines with that word are made again the next time they play.",
@@ -926,13 +937,13 @@ private fun PronunciationSheet(bookId: String, fromLine: String, onDismiss: () -
                     suggestions.forEach { candidate ->
                         val chosen = word == candidate
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = themeShape(14.dp),
                             color = if (chosen) colors.accent else colors.surfaceElevated,
                             modifier = Modifier.clickable { word = candidate }
                         ) {
                             Text(
                                 text = candidate,
-                                color = if (chosen) Color.White else colors.textPrimary,
+                                color = if (chosen) colors.onAccent else colors.textPrimary,
                                 fontSize = 12.5.sp,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                             )
@@ -959,13 +970,13 @@ private fun PronunciationSheet(bookId: String, fromLine: String, onDismiss: () -
                 listOf(false to "This book", true to "All books").forEach { (all, label) ->
                     val sel = everyBook == all
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = themeShape(14.dp),
                         color = if (sel) colors.accent else colors.surfaceElevated,
                         modifier = Modifier.clickable { everyBook = all }
                     ) {
                         Text(
                             text = label,
-                            color = if (sel) Color.White else colors.textPrimary,
+                            color = if (sel) colors.onAccent else colors.textPrimary,
                             fontSize = 12.5.sp,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
@@ -1027,7 +1038,7 @@ private fun OfflineBookCard(
     val colors = LocalVoiceReadColors.current
     var confirmDelete by remember { mutableStateOf(false) }
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = themeShape(14.dp),
         color = colors.surfaceElevated,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -1087,6 +1098,8 @@ private fun TheaterViewBody(
     listState: androidx.compose.foundation.lazy.LazyListState,
     onLineClick: (ScriptLine) -> Unit
 ) {
+    val c = LocalAppTheme.current.theater
+    val style = themeStyle
     val activeChars = remember(scriptLines, characters) {
         val ids = scriptLines.map { it.characterId }.toSet()
         characters.filter { it.characterId in ids }.take(10)
@@ -1100,21 +1113,21 @@ private fun TheaterViewBody(
         ) {
             items(activeChars, key = { it.characterId }) { ch ->
                 val speaking = isCurrentBookPlaying && playback.isPlaying && playback.currentCharacterId == ch.characterId
-                val c = Color(ch.colorHex)
+                val role = Color(ch.colorHex)
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
                             .size(54.dp)
                             .clip(CircleShape)
-                            .background(if (speaking) c.copy(alpha = 0.30f) else Color(0xFF1A1D2B))
+                            .background(if (speaking) role.copy(alpha = 0.30f) else c.surface)
                             .padding(3.dp)
                             .clip(CircleShape)
-                            .background(if (speaking) c else Color(0xFF23273A)),
+                            .background(if (speaking) role else c.surfaceElevated),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = ch.canonicalName.take(1),
-                            color = Color.White,
+                            color = if (speaking) Color.White.readableOn(role) else c.textPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1122,7 +1135,7 @@ private fun TheaterViewBody(
                     Spacer(Modifier.height(5.dp))
                     Text(
                         text = ch.canonicalName.take(4),
-                        color = if (speaking) Color.White else Color(0xFF94A3B8),
+                        color = if (speaking) c.textPrimary else c.textSecondary,
                         fontSize = 11.5.sp,
                         fontWeight = if (speaking) FontWeight.Bold else FontWeight.Normal
                     )
@@ -1133,7 +1146,7 @@ private fun TheaterViewBody(
         FluidWaveformBars(
             level = if (isCurrentBookPlaying && playback.isPlaying) 0.72f else 0f,
             isActive = isCurrentBookPlaying && playback.isPlaying,
-            barColor = Color(playback.currentCharacterColor),
+            barColor = Color(playback.currentCharacterColor).readableOn(c.background, 3f),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 42.dp, vertical = 6.dp)
@@ -1157,16 +1170,18 @@ private fun TheaterViewBody(
                     if (line.isDialogue) {
                         Text(
                             text = line.characterName,
-                            color = if (active) Color(playback.currentCharacterColor) else Color(0xFF64748B),
+                            color = if (active) Color(playback.currentCharacterColor).readableOn(c.background) else c.textSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
                         text = if (line.isDialogue) "“${line.text}”" else line.text,
-                        color = if (active) Color.White else Color.White.copy(alpha = 0.36f),
-                        fontSize = if (active) 22.sp else 17.sp,
-                        lineHeight = if (active) 34.sp else 27.sp,
+                        color = if (active) c.textPrimary else c.textSecondary,
+                        fontFamily = style.reader,
+                        letterSpacing = 0.sp,
+                        fontSize = (if (active) 22.sp else 17.sp) * style.readerScale,
+                        lineHeight = (if (active) 34.sp else 27.sp) * style.readerScale,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
                     )
                 }

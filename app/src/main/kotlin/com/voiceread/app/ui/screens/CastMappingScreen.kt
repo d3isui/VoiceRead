@@ -1,7 +1,6 @@
 package com.voiceread.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -57,6 +55,11 @@ import com.voiceread.app.data.BookCharacterEntity
 import com.voiceread.app.data.BookEntity
 import com.voiceread.app.data.VoiceProfileEntity
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
+import com.voiceread.app.ui.theme.displaySize
+import com.voiceread.app.ui.theme.readableOn
+import com.voiceread.app.ui.theme.themeBorder
+import com.voiceread.app.ui.theme.themeShape
+import com.voiceread.app.ui.theme.themeStyle
 import com.voiceread.cast.FastCastScanner
 import kotlin.math.roundToInt
 
@@ -118,7 +121,6 @@ fun CastMappingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.background)
     ) {
         LazyColumn(
             modifier = Modifier
@@ -140,7 +142,8 @@ fun CastMappingScreen(
                         Text(
                             text = "Cast",
                             color = colors.textPrimary,
-                            fontSize = 18.sp,
+                            fontFamily = themeStyle.display,
+                            fontSize = displaySize(18.sp),
                             fontWeight = FontWeight.Bold
                         )
                         Text(
@@ -152,7 +155,7 @@ fun CastMappingScreen(
                         )
                     }
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = themeShape(18.dp),
                         color = colors.accentSoft,
                         modifier = Modifier.clickable {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -174,9 +177,9 @@ fun CastMappingScreen(
             // 角色拆解双模式切换胶囊（0 模型保底 vs 本地 AI 导演按需拉取）
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = themeShape(18.dp),
                     color = colors.surface,
-                    border = BorderStroke(0.75.dp, colors.hairline),
+                    border = themeBorder(0.75.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -223,7 +226,7 @@ fun CastMappingScreen(
                                     director.chaptersDone > 0 -> "${director.chaptersDone} of ${director.chaptersTotal} chapters read. The rest use the fast scan until they are read."
                                     else -> "The director on $pc reads the book once and works out who says each line. Until then the fast scan is used."
                                 },
-                                color = if (director.failed && !director.running) Color(0xFFB3261E) else colors.textSecondary,
+                                color = if (director.failed && !director.running) colors.danger else colors.textSecondary,
                                 fontSize = 12.5.sp,
                                 lineHeight = 17.sp
                             )
@@ -239,7 +242,7 @@ fun CastMappingScreen(
                             if (director.running || (pc != null && !director.busyElsewhere)) {
                                 Spacer(Modifier.height(10.dp))
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = themeShape(12.dp),
                                     color = if (director.running) colors.surfaceElevated else colors.accent,
                                     modifier = Modifier.clickable {
                                         if (director.running) onStopDirector() else onRunDirector(allRead)
@@ -252,7 +255,7 @@ fun CastMappingScreen(
                                             director.chaptersDone > 0 -> "Carry on reading"
                                             else -> "Read this book on $pc"
                                         },
-                                        color = if (director.running) colors.textPrimary else Color.White,
+                                        color = if (director.running) colors.textPrimary else colors.onAccent,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
@@ -267,9 +270,9 @@ fun CastMappingScreen(
             // Top-X (1..30) 丝滑滑杆卡片
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = themeShape(18.dp),
                     color = colors.surface,
-                    border = BorderStroke(0.75.dp, colors.hairline),
+                    border = themeBorder(0.75.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -285,7 +288,7 @@ fun CastMappingScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = themeShape(12.dp),
                                 color = colors.accentSoft
                             ) {
                                 Text(
@@ -382,7 +385,7 @@ fun CastMappingScreen(
 
         // 底部悬浮「开始多人听书」主行动胶囊
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = themeShape(28.dp),
             color = colors.accent,
             shadowElevation = 10.dp,
             modifier = Modifier
@@ -396,11 +399,11 @@ fun CastMappingScreen(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                Icon(Icons.Rounded.PlayArrow, null, tint = colors.onAccent, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = "Apply and start listening",
-                    color = Color.White,
+                    color = colors.onAccent,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -445,9 +448,9 @@ private fun ModeTogglePill(
 ) {
     val colors = LocalVoiceReadColors.current
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = themeShape(14.dp),
         color = if (selected) colors.accentSoft else colors.surfaceElevated,
-        border = if (selected) BorderStroke(1.2.dp, colors.accent) else null,
+        border = if (selected) themeBorder(1.2.dp, colors.accent) else null,
         modifier = modifier.clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -479,7 +482,7 @@ private fun CharacterVoiceRowCard(
     onPlayAssignedVoice: () -> Unit
 ) {
     val colors = LocalVoiceReadColors.current
-    val avatarColor = Color(character.colorHex)
+    val avatarColor = Color(character.colorHex).readableOn(colors.surface)
     val isNamed = character.rankOrder in 1..30
     val genderBadgeColor = when (character.gender) {
         "FEMALE" -> colors.femaleBadge
@@ -493,9 +496,9 @@ private fun CharacterVoiceRowCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = themeShape(18.dp),
         color = colors.surface,
-        border = BorderStroke(0.75.dp, colors.hairline),
+        border = themeBorder(0.75.dp),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onExpandToggle)
@@ -530,7 +533,7 @@ private fun CharacterVoiceRowCard(
                         )
                         Spacer(Modifier.width(6.dp))
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = themeShape(8.dp),
                             color = genderBadgeColor.copy(alpha = 0.12f),
                             modifier = Modifier.clickable(enabled = isNamed, onClick = onToggleGender)
                         ) {
@@ -560,7 +563,7 @@ private fun CharacterVoiceRowCard(
                 Spacer(Modifier.width(8.dp))
                 // 右侧自定义声线胶囊（一键点选换声线）
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = themeShape(16.dp),
                     color = if (assignedVoice != null) colors.accentSoft else colors.surfaceElevated,
                     modifier = Modifier.clickable(onClick = onPickVoiceClick)
                 ) {
@@ -602,7 +605,7 @@ private fun CharacterVoiceRowCard(
             AnimatedVisibility(visible = expanded && character.sampleLine.isNotBlank()) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = themeShape(12.dp),
                         color = colors.surfaceElevated,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -665,7 +668,8 @@ private fun VoicePickerBottomSheetContent(
         Text(
             text = "Choose a voice for “${targetCharacter.canonicalName}”",
             color = colors.textPrimary,
-            fontSize = 17.sp,
+            fontFamily = themeStyle.display,
+            fontSize = displaySize(17.sp),
             fontWeight = FontWeight.Bold
         )
         Text(
@@ -679,13 +683,13 @@ private fun VoicePickerBottomSheetContent(
             listOf("RECOMMEND" to "✨ Suggested", "BUILTIN" to "Built-in", "ALL" to "All", "FEMALE" to "♀ Female", "MALE" to "♂ Male").forEach { (k, label) ->
                 val sel = filter == k
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = themeShape(16.dp),
                     color = if (sel) colors.accent else colors.surfaceElevated,
                     modifier = Modifier.clickable { filter = k }
                 ) {
                     Text(
                         text = label,
-                        color = if (sel) Color.White else colors.textSecondary,
+                        color = if (sel) colors.onAccent else colors.textSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -711,9 +715,9 @@ private fun VoicePickerBottomSheetContent(
                     val selected = v.id == targetCharacter.assignedVoiceId
                     val recommended = v.gender == targetCharacter.gender && targetCharacter.gender != "NEUTRAL"
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = themeShape(14.dp),
                         color = if (selected) colors.accentSoft else colors.surfaceElevated,
-                        border = if (selected) BorderStroke(1.dp, colors.accent) else null,
+                        border = if (selected) themeBorder(1.dp, colors.accent) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onSelectVoice(v.id) }
@@ -762,7 +766,7 @@ private fun VoicePickerBottomSheetContent(
                                         else -> "Recorded"
                                     }
                                     Surface(
-                                        shape = RoundedCornerShape(6.dp),
+                                        shape = themeShape(6.dp),
                                         color = if (isBuiltInVoice) colors.accent.copy(alpha = 0.15f) else colors.surface
                                     ) {
                                         Text(
@@ -797,7 +801,7 @@ private fun VoicePickerBottomSheetContent(
 
         Spacer(Modifier.height(12.dp))
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = themeShape(16.dp),
             color = colors.accentSoft,
             modifier = Modifier
                 .fillMaxWidth()
