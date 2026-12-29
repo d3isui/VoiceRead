@@ -1,3 +1,5 @@
+import java.time.Duration
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -73,7 +75,7 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.maxHeapSize = "3g"
-                it.timeout.set(java.time.Duration.ofMinutes(12))
+                it.timeout.set(Duration.ofMinutes(12))
             }
         }
     }
