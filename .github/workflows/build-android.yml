@@ -91,7 +91,8 @@ jobs:
               b = io.BytesIO(); sheet.save(b, 'JPEG', quality=72)
               print('SHEET', kind, ' '.join(os.path.basename(f)[:-4] for f in files))
               s = base64.b64encode(b.getvalue()).decode()
-              for k in range(0, len(s), 1000): print('B64', kind, s[k:k + 1000])
+              # numbered: the log does not always keep lines in the order they were printed
+              for k in range(0, len(s), 1000): print('B64', kind, k // 1000, s[k:k + 1000])
           PY
 
       - name: Prepare versioned APK

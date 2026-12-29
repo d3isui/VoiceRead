@@ -38,6 +38,8 @@ class VoiceCastingTest {
         assertTrue(about("Pim"), "cracked on the second word" in about("Pim") && "fifteen" in about("Pim") && "squeak" in about("Pim"))
         assertTrue(about("Mr. Vane"), "quick, clipped steps" in about("Mr. Vane") && "through his nose" in about("Mr. Vane"))
         assertFalse(about("Pim"), "contralto" in about("Pim"))
+        val pim = """{"clues":["His voice cracked on the second word","He was fifteen"],"sex":"m","age":"teenager","pitch":"high","pace":"steady","sound":"cracked","manner":"shy","accent":""}"""
+        assertEquals(listOf("His voice cracked on the second word", "He was fifteen"), VoiceCasting.parse(pim, held.getValue("Pim"))!!.clues)
         assertFalse(about("Dr. Okafor"), "through his nose" in about("Dr. Okafor"))
     }
 
@@ -158,6 +160,10 @@ class VoiceCastingTest {
         assertEquals(
             "A teenage girl from Yorkshire. A low-pitched, rough, dry voice. Speaks slowly, gruff.",
             VoiceCasting.describe(brief(VoiceGender.FEMALE, "teenager", accent = "from Yorkshire"), VoiceCasting.DefaultAccent.BRITISH)
+        )
+        assertEquals(
+            "An elderly woman. A low-pitched, unhurried, contralto voice. Speaks slowly, gruff.",
+            VoiceCasting.describe(brief(VoiceGender.FEMALE, "elderly", sound = "low, unhurried, contralto"), VoiceCasting.DefaultAccent.OPEN)
         )
         assertTrue(VoiceCasting.describe(brief(VoiceGender.NEUTRAL, ""), VoiceCasting.DefaultAccent.BRITISH).startsWith("An adult with a southern English British accent. "))
         assertTrue(VoiceCasting.describe(brief(VoiceGender.NEUTRAL, "thirties"), VoiceCasting.DefaultAccent.OPEN).startsWith("A person in their thirties. "))

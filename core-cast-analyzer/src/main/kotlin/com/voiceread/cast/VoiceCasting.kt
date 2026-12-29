@@ -81,7 +81,7 @@ object VoiceCasting {
     private val LOOKS_CUE = Regex(
         """\b(old|older|elderly|aged|ancient|young|younger|youth\w*|boy|girl|child|kid|teen\w*|lad|lass|grandm\w*|grandf\w*|granny|""" +
             """gr[ae]y-?haired|white-?haired|wrinkl\w*|years old|year-old|teens|twenties|thirties|forties|fifties|sixties|seventies|""" +
-            """eighties|fifty|sixty|seventy|eighty|ninety|middle-aged|huge|giant|enormous|burly|towering|tiny|slight|petite|frail|stout|bearded)\b""",
+            """eighties|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|fifty|sixty|seventy|eighty|ninety|middle-aged|huge|giant|enormous|burly|towering|tiny|slight|petite|frail|stout|bearded)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -395,7 +395,11 @@ object VoiceCasting {
             else -> "mid-pitched"
         }
         append("A ").append(pitch)
-        if (brief.sound.isNotEmpty()) append(", ").append(brief.sound)
+        // "low-pitched, low, unhurried" says low twice
+        val sound = brief.sound.split(',').map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(brief.pitch, ignoreCase = true) && !it.equals(pitch, ignoreCase = true) }
+            .joinToString(", ")
+        if (sound.isNotEmpty()) append(", ").append(sound)
         append(" voice. ")
         append(
             when (brief.pace) {
