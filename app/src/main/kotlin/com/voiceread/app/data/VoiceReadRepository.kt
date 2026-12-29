@@ -609,9 +609,15 @@ class VoiceReadRepository(
     }
 
     suspend fun deleteBook(book: BookEntity) = withContext(Dispatchers.IO) {
+        val bookVoices = directorStore.loadCasting(book.id).values.map { it.voiceId }.filter { it.isNotEmpty() }
         directorStore.removeBook(book.id)
         db.bookDao().deleteChapters(book.id)
         db.bookDao().deleteCharacters(book.id)
+        // English fork: voices that were made for this book's characters go with it, unless another book uses them
+        for (voiceId in bookVoices) {
+            if (db.bookDao().countAssigned(voiceId) > 0) continue
+            db.voiceProfileDao().getById(voiceId)?.takeIf { it.sourceType == SOURCE_BOOK }?.let { deleteVoiceProfile(it) }
+        }
         db.bookDao().deleteBook(book.id)
         File(book.filePath).delete()
     }

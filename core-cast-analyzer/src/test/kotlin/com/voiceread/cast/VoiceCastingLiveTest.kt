@@ -63,7 +63,7 @@ class VoiceCastingLiveTest {
         }
         // the story names no accent, and says nothing about how Wren sounds
         for ((name, result) in tuned) assertEquals("no accent is named for $name", "", result.first!!.accent)
-        assertTrue("nothing in the book says how Wren sounds: ${wren.clues}", wren.clues.size <= 1)
+        assertTrue("nothing in the book says how Wren sounds: ${wren.clues}", wren.clues.isEmpty())
 
         // not tuned on: reported, and only required to be answers
         val fresh = cast(client, CastingBook.heldOut, "held out")

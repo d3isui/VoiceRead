@@ -17,7 +17,7 @@ data class VoiceBrief(
     val manner: String,
     /** An accent the book names, or "". */
     val accent: String,
-    /** Phrases of the book that say how the character sounds. Only ones really found in the notes are kept. */
+    /** Phrases of the book that say how the character sounds. Only ones really found there, in such a sentence, are kept. */
     val clues: List<String>
 )
 
@@ -88,6 +88,7 @@ object VoiceCasting {
     private val SENTENCE_END = Regex(
         """(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bSt\.)(?<!\bProf\.)(?<!\bCapt\.)(?<=[.!?…])\s+(?=[\p{Lu}“"‘'])"""
     )
+    private val SPOKEN = Regex("""“[^”]*”""")
     private val PRONOUN_START = Regex("""^\W*(He|She|His|Her|They|Their)\b""")
 
     private class Found(val order: Long, val score: Int, val text: String)
@@ -331,10 +332,16 @@ object VoiceCasting {
         } ?: return null
         val pitch = (root["pitch"] as? String)?.lowercase()?.takeIf { it in PITCHES } ?: return null
         val pace = (root["pace"] as? String)?.lowercase()?.takeIf { it in PACES } ?: return null
-        val shown = plain((notes.about + notes.lines).joinToString(" "))
+        // The director is asked for the words that say how the character sounds, and sometimes hands
+        // back whatever was in front of it. A clue counts only when it comes from a sentence of the
+        // narration that speaks of a voice, an age or a build; the character's own lines never do.
+        val telling = notes.about
+            .flatMap { SPOKEN.replace(it, " ").split(SENTENCE_END) }
+            .filter { VOICE_CUE.containsMatchIn(it) || LOOKS_CUE.containsMatchIn(it) }
+            .map(::plain)
         val clues = (root["clues"] as? List<*>).orEmpty()
             .mapNotNull { (it as? String)?.replace(Regex("""\s+"""), " ")?.trim()?.trim('"', '“', '”') }
-            .filter { plain(it).length >= 3 && shown.contains(plain(it)) }
+            .filter { clue -> plain(clue).let { c -> c.length >= 3 && telling.any { it.contains(c) } } }
             .distinct()
             .take(MAX_CLUES)
         val said = when ((root["sex"] as? String)?.lowercase()) {

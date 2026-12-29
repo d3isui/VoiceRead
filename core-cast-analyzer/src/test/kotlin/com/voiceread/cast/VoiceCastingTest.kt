@@ -114,6 +114,14 @@ class VoiceCastingTest {
     }
 
     @Test
+    fun `words of the book that say nothing about a voice are not passed off as clues`() {
+        val answer = """{"clues":["started up the hill without waiting","You are late","dry whisper of a voice"],"sex":"f","age":"elderly","pitch":"high","pace":"slow","sound":"thin","manner":"curt","accent":""}"""
+        assertEquals(listOf("dry whisper of a voice"), VoiceCasting.parse(answer, notes.getValue("Aunt Odile"))!!.clues)
+        val wren = """{"clues":["The ferry put Wren ashore at dusk","Captain Marsh looked Wren over, slowly","I'll watch him"],"sex":"f","age":"twenties","pitch":"medium","pace":"steady","sound":"clear, calm","manner":"direct","accent":""}"""
+        assertTrue(VoiceCasting.parse(wren, notes.getValue("Wren"))!!.clues.isEmpty())
+    }
+
+    @Test
     fun `the gender the reader set wins over the director's`() {
         val character = notes.getValue("Aunt Odile").character
         val known = VoiceCasting.Notes(character.copy(gender = VoiceGender.FEMALE), notes.getValue("Aunt Odile").about, emptyList())

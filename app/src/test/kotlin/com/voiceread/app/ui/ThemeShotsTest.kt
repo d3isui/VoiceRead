@@ -206,7 +206,7 @@ class ThemeShotsTest {
     fun cast() {
         for ((theme, dark) in some) shoot("cast-${theme.name.lowercase()}", theme, dark) {
             CastMappingScreen(
-                book = books[0], characters = people.map { if (it.characterId == "a") it.copy(assignedVoiceId = "v1") else it }, voices = voices,
+                book = books[0].copy(castAnalysisMode = "PC_DIRECTOR"), characters = people.map { if (it.characterId == "a") it.copy(assignedVoiceId = "v1") else it }, voices = voices,
                 director = DirectorPanel(pcName = "Desk", chaptersDone = 12, chaptersTotal = 12), playingPreviewPath = null,
                 casting = sheet,
                 onBack = {}, onTopXChanged = {}, onModeChanged = {}, onRunDirector = {}, onStopDirector = {},
