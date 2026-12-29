@@ -594,7 +594,7 @@ private fun CaptureModeCard(
                         },
                         contentDescription = title,
                         // the record button is red in every theme, the others are the accent
-                        tint = Color.White.readableOn(btnColor, 3f),
+                        tint = if (recorderState.isRecording || page == 1) Color.White.readableOn(btnColor) else colors.onAccent,
                         modifier = Modifier.size(30.dp)
                     )
                 }
