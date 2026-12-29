@@ -286,7 +286,7 @@ fun BookshelfScreen(
                     letterSpacing = (-0.3).sp
                 )
                 Text(
-                    text = "Offline audiobooks in your own voices",
+                    text = "Audiobooks in your own voices",
                     color = colors.textSecondary,
                     fontSize = 12.5.sp
                 )

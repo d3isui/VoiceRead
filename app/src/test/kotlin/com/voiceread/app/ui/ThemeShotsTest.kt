@@ -14,12 +14,16 @@ import androidx.compose.ui.Modifier
 import com.voiceread.app.data.BookChapterEntity
 import com.voiceread.app.data.BookCharacterEntity
 import com.voiceread.app.data.BookEntity
+import com.voiceread.app.data.VoiceProfileEntity
 import com.voiceread.app.service.Appearance
 import com.voiceread.app.service.PlaybackUiState
+import com.voiceread.app.service.RecorderUiState
 import com.voiceread.app.ui.components.AppearanceContent
 import com.voiceread.app.ui.screens.BookshelfScreen
-import com.voiceread.app.ui.screens.ModelHubScreen
+import com.voiceread.app.ui.screens.CastMappingScreen
+import com.voiceread.app.ui.screens.DirectorPanel
 import com.voiceread.app.ui.screens.ReaderScreen
+import com.voiceread.app.ui.screens.VoiceStudioScreen
 import com.voiceread.app.ui.theme.AppTheme
 import com.voiceread.app.ui.theme.DarkMode
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
@@ -143,16 +147,38 @@ class ThemeShotsTest {
         }
     }
 
+    private val voices = listOf(
+        VoiceProfileEntity("v1", "Soft alto", "FEMALE", 210f, sourceType = "MIC", dirPath = "", cleanWavPath = "/x.wav", rawWavPath = "", durationSec = 9f),
+        VoiceProfileEntity("v2", "Old sailor", "MALE", 105f, sourceType = "DESIGN", dirPath = "", cleanWavPath = "/y.wav", rawWavPath = "", durationSec = 11f)
+    )
+
+    private val some = listOf(
+        AppTheme.CYBERPUNK to false, AppTheme.BRUTALIST to false, AppTheme.TYPEWRITER to false,
+        AppTheme.FRUTIGER_AERO to true, AppTheme.WARM_HUG to true, AppTheme.ELVEN to true
+    )
+
     @Test
-    fun models() {
-        for (theme in listOf(AppTheme.CYBERPUNK, AppTheme.BRUTALIST, AppTheme.TYPEWRITER)) {
-            shoot("models-${theme.name.lowercase()}", theme, false) {
-                ModelHubScreen(
-                    packs = emptyList(), activeTtsEngineId = "", ttsProcessAlive = true, audioCacheBytes = 123_456_789L,
-                    onToggleMirror = {}, onSelectTtsEngine = {}, onDownloadPack = {}, onImportLocalPack = {},
-                    onDeletePack = {}, onReleaseTtsMemory = {}, onClearAudioCache = {}
-                )
-            }
+    fun voices() {
+        for ((theme, dark) in some) shoot("voices-${theme.name.lowercase()}", theme, dark) {
+            VoiceStudioScreen(
+                voices = voices, recorderState = RecorderUiState(), isFloatingBallActive = false, defaultFullbandRaw = true,
+                isPurifying = false, pendingDraft = null, playingPreviewPath = null,
+                onStartInternalRecord = {}, onStartMicRecord = {}, onToggleFloatingBall = {}, onStopRecord = {},
+                onImportAudioFile = {}, onTogglePreviewAudio = {}, onSaveDraftVoice = { _, _, _, _, _ -> },
+                onDiscardDraft = {}, onEditVoiceMeta = { _, _, _, _ -> }, onDeleteVoice = {}
+            )
+        }
+    }
+
+    @Test
+    fun cast() {
+        for ((theme, dark) in some) shoot("cast-${theme.name.lowercase()}", theme, dark) {
+            CastMappingScreen(
+                book = books[0], characters = people, voices = voices, director = DirectorPanel(), playingPreviewPath = null,
+                onBack = {}, onTopXChanged = {}, onModeChanged = {}, onRunDirector = {}, onStopDirector = {},
+                onAutoAssignClick = {}, onAssignVoice = { _, _ -> }, onToggleCharacterGender = { _, _ -> },
+                onTogglePreviewVoice = {}, onGoRecordNewVoice = {}, onStartMultiVoiceReading = {}
+            )
         }
     }
 }

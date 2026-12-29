@@ -79,7 +79,7 @@ jobs:
           python3 - <<'PY'
           import base64, glob, io, os
           from PIL import Image
-          for kind, cols in (('reader', 8), ('library', 8), ('theater', 6), ('picker', 4), ('models', 3)):
+          for kind, cols in (('reader', 8), ('library', 8), ('theater', 6), ('picker', 4), ('voices', 6), ('cast', 6)):
               files = sorted(glob.glob(f'app/build/theme-shots/{kind}-*.png'))
               if not files: continue
               w = 300
@@ -91,7 +91,7 @@ jobs:
               b = io.BytesIO(); sheet.save(b, 'JPEG', quality=72)
               print('SHEET', kind, ' '.join(os.path.basename(f)[:-4] for f in files))
               s = base64.b64encode(b.getvalue()).decode()
-              for k in range(0, len(s), 4000): print('B64', kind, s[k:k + 4000])
+              for k in range(0, len(s), 1000): print('B64', kind, s[k:k + 1000])
           PY
 
       - name: Prepare versioned APK

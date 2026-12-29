@@ -56,6 +56,7 @@ import com.voiceread.app.ui.theme.LocalVoiceReadColors
 import com.voiceread.app.ui.theme.readableOn
 import com.voiceread.app.ui.theme.themeBorder
 import com.voiceread.app.ui.theme.themeShape
+import com.voiceread.app.ui.theme.displaySize
 import com.voiceread.app.ui.theme.themeStyle
 import kotlin.math.PI
 import kotlin.math.sin
@@ -107,8 +108,9 @@ fun EditorialBookCover(
                 color = Color(0xFFFAF8F5),
                 fontFamily = themeStyle.display,
                 fontWeight = FontWeight.Bold,
-                fontSize = 17.sp,
-                lineHeight = 23.sp,
+                // small enough that a word like "Letters" is not broken across two lines
+                fontSize = displaySize(13.sp),
+                lineHeight = 18.sp,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )

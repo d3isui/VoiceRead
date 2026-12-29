@@ -39,7 +39,7 @@ fun Modifier.themeBackdrop(): Modifier {
     if (kind == Backdrop.NONE) return base
     return base.drawWithCache {
         when (kind) {
-            Backdrop.DITHER -> dither(c)
+            Backdrop.DITHER -> dither(c, top)
             Backdrop.GRID -> grid(c, top)
             Backdrop.TYPE_SCALE -> typeScale(c, top)
             Backdrop.VINES -> vines(c)
@@ -49,7 +49,7 @@ fun Modifier.themeBackdrop(): Modifier {
                 drawRect(c.pattern, Offset(inset, top + 1.dp.toPx()), Size(size.width - inset * 2, 3.dp.toPx()))
                 drawRect(c.pattern, Offset(inset, top + 6.dp.toPx()), Size(size.width - inset * 2, 1.dp.toPx()))
             }
-            Backdrop.FIREFLIES -> fireflies(c)
+            Backdrop.FIREFLIES -> fireflies(c, top)
             Backdrop.LAMPLIGHT -> {
                 val lamp = Offset(size.width * 0.85f, 0f)
                 val glow = Brush.radialGradient(listOf(c.pattern, c.pattern.copy(alpha = 0f)), lamp, size.width * 0.95f)
@@ -82,7 +82,7 @@ fun Modifier.themeGloss(): Modifier {
 private val BAYER = intArrayOf(0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
 
 /** Ordered dithering, the way one-bit screens drew a gradient: from the top edge and the bottom edge inwards. */
-private fun CacheDrawScope.dither(c: VoiceReadColors): DrawResult {
+private fun CacheDrawScope.dither(c: VoiceReadColors, top: Float): DrawResult {
     val cell = ceil(2.6.dp.toPx())
     fun band(height: Float, start: Float, fromTop: Boolean): ImageBitmap {
         val rows = (height / cell).toInt().coerceAtLeast(1)
@@ -101,7 +101,8 @@ private fun CacheDrawScope.dither(c: VoiceReadColors): DrawResult {
         }
         return image
     }
-    val header = band(112.dp.toPx(), 0.62f, fromTop = true)
+    // the dense part stays behind the status bar, clear of the small print in the header
+    val header = band(top + 26.dp.toPx(), 0.62f, fromTop = true)
     val footer = band(110.dp.toPx(), 0.5f, fromTop = false)
     return onDrawBehind {
         drawImage(header)
@@ -214,18 +215,18 @@ private fun CacheDrawScope.sky(c: VoiceReadColors): DrawResult {
     }
 }
 
-private fun CacheDrawScope.fireflies(c: VoiceReadColors): DrawResult {
+private fun CacheDrawScope.fireflies(c: VoiceReadColors, top: Float): DrawResult {
     val random = Random(77)
     val lights = List(22) { i ->
         // a few drift along the top, the rest keep to the margins
         val x = when {
             i < 7 -> random.nextFloat()
-            i % 2 == 0 -> random.nextFloat() * 0.05f
-            else -> 0.95f + random.nextFloat() * 0.05f
+            i % 2 == 0 -> random.nextFloat() * 0.035f
+            else -> 0.965f + random.nextFloat() * 0.035f
         }
-        val y = if (i < 7) random.nextFloat() * 0.09f else random.nextFloat()
+        val y = if (i < 7) random.nextFloat() * (top + 10.dp.toPx()) else random.nextFloat() * size.height
         val radius = (5f + 7f * random.nextFloat()).dp.toPx()
-        val centre = Offset(x * size.width, y * size.height)
+        val centre = Offset(x * size.width, y)
         val colour = if (i % 3 == 0) c.patternAlt else c.pattern
         Triple(
             centre, radius,
