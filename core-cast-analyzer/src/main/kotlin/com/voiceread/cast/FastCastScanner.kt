@@ -99,6 +99,18 @@ object FastCastScanner {
     /** British style: ‘...’. The closing mark must not be followed by a letter, so "don’t" is safe. */
     private val SINGLE_QUOTE = Regex("""‘([^‘\n]{2,900}?)’(?![A-Za-z])""")
 
+    // ---- speech in capitals without quotation marks ("I AM NOT LATE, said the Collector.")
+    private const val CAPS_WORD = """[A-Z0-9][A-Z0-9'’]*(?:-[A-Z0-9'’]+)*"""
+
+    /** One or more words in capitals, with the punctuation between and after them. */
+    private val CAPS_RUN = Regex("""(?<![\p{L}\p{N}'’-])$CAPS_WORD(?:[,;:.!?…—–-]*[ ]+$CAPS_WORD)*[,;:.!?…—–]*(?![\p{L}\p{N}])""")
+    private const val CLAUSE_END = ".,;:!?…—–”\"’'"
+
+    /** "YES, said Anna."  /  "YES, Anna said."  /  "Anna said, YES" */
+    private val CAPS_VERB_NAME = Regex("""\b[A-Z][A-Z'’]*[,.!?…]+\s+$VERBS\s+($NAME)""")
+    private val CAPS_NAME_VERB = Regex("""\b[A-Z][A-Z'’]*[,.!?…]+\s+($NAME)\s+(?:\w+ly\s+)?$VERBS\b""")
+    private val NAME_VERB_CAPS = Regex("""\b($NAME)\s+$VERBS[,:]?\s+[A-Z]{2,}\b""")
+
     private val MALE_PRONOUNS = Regex("""\b(?:he|him|his|himself)\b""", RegexOption.IGNORE_CASE)
     private val FEMALE_PRONOUNS = Regex("""\b(?:she|her|hers|herself)\b""", RegexOption.IGNORE_CASE)
     private val MALE_TITLE_REGEX = Regex("""^(?:$MALE_TITLES)\b""")
@@ -223,6 +235,10 @@ object FastCastScanner {
             for (m in POST_VERB_NAME.findAll(ch)) record(m.groupValues[1], m.range.first, m.range.last + 1, true)
             for (m in POST_NAME_VERB.findAll(ch)) record(m.groupValues[1], m.range.first, m.range.last + 1, true)
             for (m in PRE_NAME_VERB.findAll(ch)) record(m.groupValues[1], m.range.first, m.range.last + 1, false)
+            // someone who speaks in capitals without quotation marks is a speaker too
+            for (m in CAPS_VERB_NAME.findAll(ch)) record(m.groupValues[1], m.range.first, m.range.last + 1, true)
+            for (m in CAPS_NAME_VERB.findAll(ch)) record(m.groupValues[1], m.range.first, m.range.last + 1, true)
+            for (m in NAME_VERB_CAPS.findAll(ch)) record(m.groupValues[1], m.range.first, m.range.last + 1, false)
         }
 
         // Merge "Anna" into "Anna Reyes" and "Reyes" into "Mr. Reyes" when there is one clear owner.
@@ -329,6 +345,62 @@ object FastCastScanner {
         bookCharacters: List<CharacterProfile>,
         topX: Int
     ): List<ScriptLine> {
+        val caps = if (topX <= 1) null else capsSpeech(paragraphs)
+        if (caps == null) return parse(paragraphs, bookCharacters, topX, null, null).lines
+        // Speech in capitals often has no "said": it is given to whoever the chapter itself says
+        // speaks that way most, which takes one reading to find out and a second to use.
+        val whoSpeaksInCapitals = parse(paragraphs, bookCharacters, topX, caps, null).capsSpeakers.maxByOrNull { it.value.second }?.value?.first
+        return parse(paragraphs, bookCharacters, topX, caps, whoSpeaksInCapitals).lines
+    }
+
+    /**
+     * Where a chapter has speech printed in capitals without quotation marks: for each paragraph,
+     * the stretches of it. Null when the chapter has none.
+     *
+     * Capitals are also used for other things, so a stretch counts only when it stands as a clause
+     * of its own: not a chapter opening that runs on in small letters ("THE MORNING WAS cold"), not
+     * a word stressed inside a sentence ("she was SO tired"), not a heading ("CHAPTER TWO"). A single
+     * word ("YES.") counts only in a chapter that clearly has such speech.
+     */
+    private fun capsSpeech(paragraphs: List<String>): List<List<IntRange>>? {
+        class Run(val paragraph: Int, val range: IntRange, val words: Int)
+        val runs = ArrayList<Run>()
+        for ((pIdx, para) in paragraphs.withIndex()) {
+            if (para.none { it.isUpperCase() }) continue
+            val narration = StringBuilder(para)
+            for (q in findQuotes(para)) for (i in q.range) narration.setCharAt(i, ' ')
+            for (m in CAPS_RUN.findAll(narration)) {
+                val text = m.value
+                val words = text.split(' ').count { w -> w.any { it.isLetter() } }
+                val letters = text.count { it.isLetter() }
+                if (letters < 2 || (words >= 2 && letters < 3)) continue
+                val endsClause = text.last() in CLAUSE_END
+                val before = para.substring(0, m.range.first).trimEnd().lastOrNull()
+                val after = para.substring(m.range.last + 1).trimStart().firstOrNull()
+                if (before != null && before !in CLAUSE_END) continue          // stressed words inside a sentence
+                if (!endsClause && after != null && after.isLowerCase()) continue // an opening that runs on in small letters
+                val wholeParagraph = before == null && after == null
+                if (wholeParagraph && text.last() !in ".!?…" && words <= 8) continue // a heading
+                if (words == 1 && !endsClause && !wholeParagraph) continue
+                runs.add(Run(pIdx, m.range, words))
+            }
+        }
+        val phrases = runs.count { it.words >= 2 }
+        if (phrases == 0) return null
+        val kept = if (phrases >= 2) runs else runs.filter { it.words >= 2 }
+        val byParagraph = kept.groupBy({ it.paragraph }, { it.range })
+        return paragraphs.indices.map { byParagraph[it].orEmpty() }
+    }
+
+    private class Parsed(val lines: List<ScriptLine>, val capsSpeakers: Map<String, Pair<CharacterProfile, Int>>)
+
+    private fun parse(
+        paragraphs: List<String>,
+        bookCharacters: List<CharacterProfile>,
+        topX: Int,
+        caps: List<List<IntRange>>?,
+        whoSpeaksInCapitals: CharacterProfile?
+    ): Parsed {
         val clampedX = topX.coerceIn(1, MAX_TOP_NAMED)
         val narrator = bookCharacters.firstOrNull { it.id == ID_NARRATOR }
             ?: CharacterProfile(ID_NARRATOR, 0, NARRATOR_NAME, "", VoiceGender.NEUTRAL, 0, 1, "")
@@ -415,7 +487,11 @@ object FastCastScanner {
         val lines = ArrayList<ScriptLine>(paragraphs.size * 2)
         var order = 0
 
-        fun addLines(text: String, pIdx: Int, isDialogue: Boolean, charId: String, charName: String) {
+        // who was said, in so many words, to speak in capitals, and how often
+        val capsSpeakers = HashMap<String, Pair<CharacterProfile, Int>>()
+        whoSpeaksInCapitals?.let { capsSpeakers[it.id] = it to 0 }
+
+        fun addLines(text: String, pIdx: Int, isDialogue: Boolean, charId: String, charName: String, unquoted: Boolean = false) {
             for (seg in SentenceSplitter.splitForTts(text)) {
                 lines.add(
                     ScriptLine(
@@ -425,7 +501,8 @@ object FastCastScanner {
                         isDialogue = isDialogue,
                         characterId = charId,
                         characterName = charName,
-                        detectedLang = SentenceSplitter.detectLanguageCode(seg)
+                        detectedLang = SentenceSplitter.detectLanguageCode(seg),
+                        unquoted = unquoted
                     )
                 )
             }
@@ -438,23 +515,28 @@ object FastCastScanner {
             // With a single voice there is nothing to cast, so paragraphs are left whole. The
             // narrator then reads complete sentences instead of fragments cut at every quotation mark.
             val quotes = if (clampedX <= 1) emptyList() else findQuotes(para)
-            if (quotes.isEmpty()) {
+            val capsRuns = caps?.get(pIdx).orEmpty()
+            if (quotes.isEmpty() && capsRuns.isEmpty()) {
                 noteMentions(para)
                 addLines(para, pIdx, false, ID_NARRATOR, narrator.canonicalName)
                 previousParagraphWasDialogue = false
                 continue
             }
 
-            // narration of this paragraph with the quotations blanked out
+            // narration of this paragraph with everything spoken blanked out
             val narration = StringBuilder(para)
             for (q in quotes) for (i in q.range) narration.setCharAt(i, ' ')
+            for (r in capsRuns) for (i in r) narration.setCharAt(i, ' ')
             val narrationText = narration.toString()
 
             // someone named in the lead-in ("Mrs. Whitlow came down the pier.") is who a following
             // "she said" refers to
-            noteMentions(narrationText.substring(0, quotes.first().range.first))
+            val firstSpeech = minOf(quotes.firstOrNull()?.range?.first ?: Int.MAX_VALUE, capsRuns.firstOrNull()?.first ?: Int.MAX_VALUE)
+            noteMentions(narrationText.substring(0, firstSpeech))
 
-            val speaker = detectParagraphSpeaker(
+            // a character who speaks in capitals does not also speak in quotation marks: such a one
+            // is never the answer to "whose turn is it" for an unattributed quotation
+            val quoteSpeaker = if (quotes.isEmpty()) null else detectParagraphSpeaker(
                 narration = narrationText,
                 quoteRanges = quotes.map { it.range },
                 lookup = ::lookup,
@@ -463,26 +545,59 @@ object FastCastScanner {
                 recentMale = recentMale,
                 recentFemale = recentFemale,
                 recentSpeakers = recentSpeakers,
-                continuesConversation = previousParagraphWasDialogue
+                continuesConversation = previousParagraphWasDialogue,
+                notByTurn = capsSpeakers.keys,
+                otherSpeech = capsRuns
             )
+            // Speech in capitals: "said X" beside it decides. Without one it is whoever speaks that
+            // way in this chapter, and only failing that whoever the narration points at.
+            var capsSpeaker: CharacterProfile? = null
+            if (capsRuns.isNotEmpty()) {
+                fun detect(namedOnly: Boolean) = detectParagraphSpeaker(
+                    narration = narrationText,
+                    quoteRanges = capsRuns,
+                    lookup = ::lookup,
+                    unnamed = ::unnamed,
+                    firstMention = ::firstMention,
+                    recentMale = null,
+                    recentFemale = null,
+                    recentSpeakers = recentSpeakers,
+                    continuesConversation = false,
+                    namedOnly = namedOnly,
+                    otherSpeech = quotes.map { it.range },
+                    // with no quotation marks to lean on, only a "said X" right against the words counts
+                    // ("The sign on the door said…" two sentences away does not)
+                    maxGap = if (namedOnly) 4 else Int.MAX_VALUE
+                )
+                val named = detect(namedOnly = true)
+                if (named != null) capsSpeakers[named.id] = named to ((capsSpeakers[named.id]?.second ?: 0) + capsRuns.size)
+                capsSpeaker = named ?: whoSpeaksInCapitals ?: detect(namedOnly = false)
+            }
             noteMentions(narrationText)
-            if (speaker != null) {
+            if (quoteSpeaker != null) {
+                if (quoteSpeaker.gender == VoiceGender.FEMALE) recentFemale = quoteSpeaker
+                else if (quoteSpeaker.gender == VoiceGender.MALE) recentMale = quoteSpeaker
+            }
+            for (speaker in listOfNotNull(quoteSpeaker, capsSpeaker)) {
                 recentSpeakers.addLast(speaker)
                 if (recentSpeakers.size > 6) recentSpeakers.removeFirst()
-                if (speaker.gender == VoiceGender.FEMALE) recentFemale = speaker
-                else if (speaker.gender == VoiceGender.MALE) recentMale = speaker
             }
-            val (finalId, finalName) = resolveToTopX(speaker)
+            val quoteVoice = resolveToTopX(quoteSpeaker)
+            val capsVoice = resolveToTopX(capsSpeaker)
+
+            class Speech(val range: IntRange, val text: String, val unquoted: Boolean)
+            val spoken = (quotes.map { Speech(it.range, it.groupValues[1].trim(), false) } +
+                capsRuns.map { Speech(it, para.substring(it.first, it.last + 1).trim(), true) }).sortedBy { it.range.first }
 
             var cursor = 0
-            for (qm in quotes) {
-                if (qm.range.first > cursor) {
-                    val narrPart = para.substring(cursor, qm.range.first).trim()
+            for (sp in spoken) {
+                if (sp.range.first > cursor) {
+                    val narrPart = para.substring(cursor, sp.range.first).trim()
                     if (hasSpeakableText(narrPart)) addLines(narrPart, pIdx, false, ID_NARRATOR, narrator.canonicalName)
                 }
-                val dlgText = qm.groupValues[1].trim()
-                if (hasSpeakableText(dlgText)) addLines(dlgText, pIdx, true, finalId, finalName)
-                cursor = qm.range.last + 1
+                val (id, name) = if (sp.unquoted) capsVoice else quoteVoice
+                if (hasSpeakableText(sp.text)) addLines(sp.text, pIdx, true, id, name, sp.unquoted)
+                cursor = sp.range.last + 1
             }
             if (cursor < para.length) {
                 val tailNarr = para.substring(cursor).trim()
@@ -490,7 +605,7 @@ object FastCastScanner {
             }
             previousParagraphWasDialogue = true
         }
-        return lines
+        return Parsed(lines, capsSpeakers)
     }
 
     private fun findQuotes(para: String): List<MatchResult> {
@@ -528,7 +643,15 @@ object FastCastScanner {
         recentMale: CharacterProfile?,
         recentFemale: CharacterProfile?,
         recentSpeakers: ArrayDeque<CharacterProfile>,
-        continuesConversation: Boolean
+        continuesConversation: Boolean,
+        /** Ids that are never chosen just because it would be their turn to speak. */
+        notByTurn: Set<String> = emptySet(),
+        /** Only a speaker the narration names as speaking ("said Anna", "said the old man"). */
+        namedOnly: Boolean = false,
+        /** Where the paragraph's other kind of speech is: capitals when looking at quotations, and the reverse. */
+        otherSpeech: List<IntRange> = emptyList(),
+        /** How far from the speech a "said X" may stand and still count. */
+        maxGap: Int = Int.MAX_VALUE
     ): CharacterProfile? {
         val firstQuoteStart = quoteRanges.first().first
         if (narration.isNotBlank()) {
@@ -536,19 +659,23 @@ object FastCastScanner {
             //    several, the one closest to a quotation mark wins, so in
             //    "...," said Anna. Tom nodded.   the speaker is Anna, and in
             //    "...?" Tom asked Anna.          the speaker is Tom.
-            fun gapToQuote(r: IntRange): Int = quoteRanges.minOf { q ->
+            fun gap(r: IntRange, to: List<IntRange>): Int = to.minOf { q ->
                 when {
                     r.last < q.first -> q.first - r.last
                     r.first > q.last -> r.first - q.last
                     else -> 0
                 }
             }
+            fun gapToQuote(r: IntRange): Int = gap(r, quoteRanges)
             var best: CharacterProfile? = null
             var bestGap = Int.MAX_VALUE
             for (rx in listOf(ATTR_NAME_VERB, ATTR_VERB_NAME)) {
                 for (m in rx.findAll(narration)) {
                     val cp = lookup(m.groupValues[1]) ?: continue
                     val gap = gapToQuote(m.range)
+                    // a "said X" that sits against the paragraph's other kind of speech belongs to that
+                    if (otherSpeech.isNotEmpty() && gap(m.range, otherSpeech) < gap) continue
+                    if (gap > maxGap) continue
                     if (gap < bestGap) {
                         bestGap = gap
                         best = cp
@@ -570,9 +697,10 @@ object FastCastScanner {
 
             best?.let { return withPronoun(it) }
             // 1b. An unnamed speaker: "said the old man" / "the driver said".
-            (ATTR_VERB_THE.find(narration) ?: ATTR_THE_VERB.find(narration))?.let { m ->
+            (ATTR_VERB_THE.find(narration) ?: ATTR_THE_VERB.find(narration))?.takeIf { gapToQuote(it.range) <= maxGap }?.let { m ->
                 unnamed(m.groupValues[1])?.let { return withPronoun(it) }
             }
+            if (namedOnly) return null
             // 2. A named character acting just before the quotation: Anna looked up. "..."
             //    The subject is normally the first name in that last sentence. If "she said"
             //    follows and that character is a man, the pronoun rule below decides instead.
@@ -598,9 +726,9 @@ object FastCastScanner {
         if (continuesConversation && recentSpeakers.size >= 2) {
             val prev2 = recentSpeakers.elementAt(recentSpeakers.size - 2)
             val prev1 = recentSpeakers.last()
-            if (prev2.id != prev1.id) return prev2
+            if (prev2.id != prev1.id && prev2.id !in notByTurn) return prev2
         }
-        return if (continuesConversation) recentSpeakers.lastOrNull() else null
+        return if (continuesConversation) recentSpeakers.lastOrNull { it.id !in notByTurn } else null
     }
 
     // -------------------------------------------------------------------------------------

@@ -18,6 +18,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.voiceread.app.data.BookCharacterEntity
 import com.voiceread.app.data.VoiceProfileEntity
+import com.voiceread.book.SpeechCase
 import com.voiceread.book.SentenceSplitter
 import com.voiceread.cast.ScriptLine
 import com.voiceread.tts.AudioDspPostProcessor
@@ -457,7 +458,7 @@ class TtsPlaybackController(
             lineOrder = line.lineOrder,
             // English fork: the words as they will be spoken, so a changed pronunciation fix re-makes
             // only the lines it touches
-            text = pronunciation.rulesFor(bookId).apply(line.text),
+            text = SpeechCase.forSpeech(pronunciation.rulesFor(bookId).apply(line.text)),
             lang = lang,
             modelVersion = modelVersion,
             speedBucket = speedBucket,

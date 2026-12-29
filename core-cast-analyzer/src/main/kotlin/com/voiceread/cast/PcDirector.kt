@@ -23,7 +23,10 @@ data class CastUpdate(
     val added: List<CharacterProfile>,
     val ranks: Map<String, Int>,
     val genders: Map<String, VoiceGender>,
-    val counts: Map<String, Int>
+    /** Lines the director gave each character, by character id. */
+    val counts: Map<String, Int>,
+    /** In how many chapters the director heard each character, by character id. */
+    val chapters: Map<String, Int> = emptyMap()
 )
 
 /**
@@ -84,6 +87,14 @@ object PcDirector {
             "Example answer:\n" +
             "{\"people\":[{\"name\":\"Mrs. Hale\",\"gender\":\"f\"},{\"name\":\"Peter\",\"gender\":\"m\"},{\"name\":\"the porter\",\"gender\":\"m\"}]," +
             "\"speakers\":[{\"n\":1,\"name\":\"Peter\"},{\"n\":2,\"name\":\"Mrs. Hale\"},{\"n\":3,\"name\":\"Peter\"},{\"n\":4,\"name\":\"the porter\"},{\"n\":5,\"name\":\"Narrator\"}]}"
+
+    /** The note under a character's name once the director has read the whole book. */
+    fun summary(rank: Int, lines: Int, chapters: Int): String = when {
+        lines == 0 -> "The PC director heard no lines from them"
+        rank == 1 -> "Speaks most often in this book"
+        chapters > 1 -> "Speaks in $chapters chapters"
+        else -> "Speaking character"
+    }
 
     // ------------------------------------------------------------------ keys
 
@@ -419,6 +430,7 @@ object PcDirector {
         val named = characters.filter { it.rankOrder in 1..FastCastScanner.MAX_TOP_NAMED }.sortedBy { it.rankOrder }
         val finder = NameFinder(named)
         val counts = HashMap<String, Int>()
+        val spread = HashMap<String, HashSet<Int>>()
         val votes = HashMap<String, IntArray>() // character id or new name -> [male, female]
 
         class Unlisted(val name: String) {
@@ -435,6 +447,7 @@ object PcDirector {
                 if (who != null) {
                     key = who.id
                     counts[key] = (counts[key] ?: 0) + 1
+                    spread.getOrPut(key) { HashSet() }.add(chapterIndex)
                 } else {
                     val name = label.speaker.trim()
                     if (name.isEmpty() || !name.first().isUpperCase() || NOT_A_NAME.containsMatchIn(name) || name.length > 40) continue
@@ -466,6 +479,7 @@ object PcDirector {
                 var id = "dir_" + u.name.lowercase().replace(Regex("""[^a-z0-9]+"""), "_").trim('_').ifEmpty { "character" }
                 while (!usedIds.add(id)) id += "_"
                 counts[id] = u.lines
+                spread[id] = u.chapters
                 CharacterProfile(
                     id = id,
                     rankOrder = 0, // set below
@@ -486,7 +500,7 @@ object PcDirector {
         )
         val ranks = ranked.mapIndexed { i, cp -> cp.id to i + 1 }.toMap()
         val genders = named.filter { it.gender == VoiceGender.NEUTRAL && voted(it.id) != VoiceGender.NEUTRAL }.associate { it.id to voted(it.id) }
-        return CastUpdate(added.map { it.copy(rankOrder = ranks.getValue(it.id)) }, ranks, genders, counts)
+        return CastUpdate(added.map { it.copy(rankOrder = ranks.getValue(it.id)) }, ranks, genders, counts, spread.mapValues { it.value.size })
     }
 
     // ------------------------------------------------------------------ keeping

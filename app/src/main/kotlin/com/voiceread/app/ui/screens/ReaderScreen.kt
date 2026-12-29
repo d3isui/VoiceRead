@@ -323,7 +323,7 @@ fun ReaderScreen(
                                                 )
                                             }
                                             Text(
-                                                text = if (line.isDialogue) "“${line.text}”" else line.text,
+                                                text = if (line.isDialogue && !line.unquoted) "“${line.text}”" else line.text,
                                                 color = if (isActive) colors.onHighlight else colors.textPrimary,
                                                 fontFamily = style.reader,
                                                 letterSpacing = 0.sp,
@@ -1176,7 +1176,7 @@ private fun TheaterViewBody(
                         )
                     }
                     Text(
-                        text = if (line.isDialogue) "“${line.text}”" else line.text,
+                        text = if (line.isDialogue && !line.unquoted) "“${line.text}”" else line.text,
                         color = if (active) c.textPrimary else c.textSecondary,
                         fontFamily = style.reader,
                         letterSpacing = 0.sp,

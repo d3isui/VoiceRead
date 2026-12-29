@@ -181,6 +181,11 @@ they talk, and says so. It needs both the director and "Describe a voice" switch
 
 Things to know:
 
+- Speech a book prints IN CAPITALS without quotation marks, as some books do for one character,
+  counts as speech: the phone gives it to whoever the book says speaks that way, and the director
+  is asked about those lines like any others.
+- Once the director has read a whole book, the line counts on the Characters screen are its
+  counts, not the phone's first guess.
 - It needs **Voices** set to 2 or more in the app; with one voice everything is read by the
   narrator and there is nothing to direct.
 - By default it runs on the graphics card and needs an estimated 3 to 4 GB of its memory while

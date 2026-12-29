@@ -38,7 +38,12 @@ data class ScriptLine(
     val characterId: String,
     val characterName: String,
     val detectedLang: String,
-    val confidence: Float = 1.0f
+    val confidence: Float = 1.0f,
+    /**
+     * English fork: speech the book prints without quotation marks, in capitals, the way some
+     * books set one character apart. It is shown as printed, with no quotation marks added.
+     */
+    val unquoted: Boolean = false
 )
 
 data class CastScanReport(

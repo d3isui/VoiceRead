@@ -85,6 +85,9 @@ class PcDirectorLiveTest {
         val answered = tuned.answered
         // scenes it was never tuned on: reported as they come, with no pass mark
         val fresh = run(DirectorScenes.heldOut, "director scenes held out")
+        // speech in capitals without quotation marks: also reported as it comes
+        val capitals = run(DirectorScenes.capitals, "director scenes in capitals")
+        assertEquals("the director answered every line in capitals", capitals.total, capitals.answered)
         assertEquals("the director answered every held-out quotation", fresh.total, fresh.answered)
         assertEquals("the director answered every quotation", total, answered)
         assertTrue("the director ($directorRight) should beat the fast scanner ($fastRight)", directorRight > fastRight)

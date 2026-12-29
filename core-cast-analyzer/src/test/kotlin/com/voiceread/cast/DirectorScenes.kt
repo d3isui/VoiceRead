@@ -206,4 +206,30 @@ Hester turned the cup round by its handle, once, twice. “What did she say?”{
             mapOf("Hester" to VoiceGender.FEMALE, "Joan" to VoiceGender.FEMALE)
         )
     )
+
+    /**
+     * One character who speaks in capitals with no quotation marks, the way some books set a voice
+     * apart. Not used to adjust the director's instructions; reported as it comes.
+     */
+    val capitals = listOf(
+        Scene(
+            "capitals: a voice without quotation marks",
+            """
+The lamp-room was empty when Hester came up, or she thought it was.
+YOU ARE EARLY,{Dusk} said Dusk, from the place where the shadows were thickest.
+“I couldn't sleep,”{Hester} said Hester. “Who's there?”{Hester}
+A FRIEND OF THE HOUSE.{Dusk}
+“The house hasn't any friends.”{Hester}
+IT HAS ONE.{Dusk} There was a pause. I HAVE BEEN COMING HERE LONGER THAN THE LAMP.{Dusk}
+Old Marsh put his head through the hatch. “Who are you talking to, girl?”{Old Marsh}
+“Nobody,”{Hester} said Hester.
+THAT IS VERY NEARLY TRUE,{Dusk} said Dusk, AND KIND OF YOU.{Dusk}
+“Then come down. The kettle's on.”{Old Marsh}
+“In a minute.”{Hester}
+HE CANNOT HEAR ME.{Dusk}
+“I'd worked that out,”{Hester} said Hester.
+""",
+            mapOf("Hester" to VoiceGender.FEMALE, "Old Marsh" to VoiceGender.MALE, "Dusk" to VoiceGender.MALE)
+        )
+    )
 }

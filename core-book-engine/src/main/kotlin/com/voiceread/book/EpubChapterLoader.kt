@@ -94,23 +94,97 @@ object EpubChapterLoader {
             val entry = zip.getEntry(zipEntryPath) ?: return emptyList()
             val html = zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
             val bodyStart = html.indexOf("<body", ignoreCase = true).takeIf { it >= 0 } ?: 0
-            val body = html.substring(bodyStart)
+            // English fork: words the book prints in small capitals are read as capitals (see smallCapsToCapitals)
+            val smallCaps = smallCapsClasses(file, zip) + classesStyledAsCapitals(html.substring(0, bodyStart))
+            val body = smallCapsToCapitals(html.substring(bodyStart), smallCaps)
 
             val paragraphs = ArrayList<String>()
             for (m in TAG_BLOCK_REGEX.findAll(body)) {
+                val wholeBlock = isStyledAsCapitals(m.value.substringBefore('>'), smallCaps)
                 val clean = decodeEntities(STRIP_TAG_REGEX.replace(m.groupValues[1], ""))
                     .replace('\u00A0', ' ')
                     .replace(INNER_WHITESPACE_REGEX, " ")
                     .trim()
                     .trimStart('\u3000')
                     .trim()
-                if (clean.isNotEmpty()) paragraphs.add(clean)
+                if (clean.isNotEmpty()) paragraphs.add(if (wholeBlock) clean.uppercase() else clean)
             }
             if (paragraphs.isEmpty()) {
                 val fallback = decodeEntities(STRIP_TAG_REGEX.replace(body, ""))
                 fallback.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.forEach { paragraphs.add(it) }
             }
             return paragraphs
+        }
+    }
+
+    // ------------------------------------------------------------------ English fork: small capitals
+    //
+    // Some books print one character's speech in small capitals with no quotation marks. In the file
+    // that is often ordinary lower-case text with a style on it, and with the styling stripped the
+    // words would look like narration. Text styled as small capitals or as upper case is therefore
+    // turned into real capitals, which is also how it looks on paper.
+
+    private val CSS_RULE = Regex("""([^{}]+)\{([^{}]*)\}""")
+    private val CAPITALS_STYLE = Regex("""font-variant(?:-caps)?\s*:[^;}]*small-caps|text-transform\s*:\s*uppercase""", RegexOption.IGNORE_CASE)
+    private val CLASS_AT_END = Regex("""\.([A-Za-z_][\w-]*)$""")
+    private val STYLE_BLOCK = Regex("""<style[^>]*>(.*?)</style>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val CLASS_ATTR = Regex("""\bclass\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+    private val STYLE_ATTR = Regex("""\bstyle\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+    private val INLINE_ELEMENT = Regex(
+        """<(span|small|i|em|b|strong|a|font|cite|u)\b([^>]*)>(.*?)</\1\s*>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val TEXT_BETWEEN_TAGS = Regex("""(?<=^|>)[^<]+""")
+
+    private val smallCapsByBook = HashMap<String, Set<String>>()
+
+    /** The class names a stylesheet gives small capitals or upper case to. */
+    internal fun classesStyledAsCapitals(css: String): Set<String> {
+        val text = if (css.contains("<style", ignoreCase = true)) STYLE_BLOCK.findAll(css).joinToString("\n") { it.groupValues[1] } else css
+        val out = HashSet<String>()
+        for (rule in CSS_RULE.findAll(text)) {
+            if (!CAPITALS_STYLE.containsMatchIn(rule.groupValues[2])) continue
+            for (selector in rule.groupValues[1].split(',')) CLASS_AT_END.find(selector.trim())?.let { out.add(it.groupValues[1]) }
+        }
+        return out
+    }
+
+    /** The same, for all the stylesheets of a book; read once per book file. */
+    private fun smallCapsClasses(file: File, zip: ZipFile): Set<String> {
+        val key = file.absolutePath + "|" + file.length() + "|" + file.lastModified()
+        synchronized(smallCapsByBook) {
+            smallCapsByBook[key]?.let { return it }
+            val found = HashSet<String>()
+            runCatching {
+                for (entry in zip.entries()) {
+                    if (entry.isDirectory || !entry.name.endsWith(".css", ignoreCase = true) || entry.size > 2_000_000) continue
+                    found += classesStyledAsCapitals(zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() })
+                }
+            }
+            if (smallCapsByBook.size > 8) smallCapsByBook.clear()
+            smallCapsByBook[key] = found
+            return found
+        }
+    }
+
+    /** True when a tag's own attributes ("class=… style=…") print its text as capitals. */
+    private fun isStyledAsCapitals(attributes: String, classes: Set<String>): Boolean {
+        STYLE_ATTR.find(attributes)?.let { if (CAPITALS_STYLE.containsMatchIn(it.groupValues[1])) return true }
+        if (classes.isEmpty()) return false
+        val named = CLASS_ATTR.find(attributes)?.groupValues?.get(1) ?: return false
+        return named.split(' ', '\t', '\n').any { it in classes }
+    }
+
+    /** Turns the text of elements styled as small capitals into real capitals. Tags and entities are left as they are. */
+    internal fun smallCapsToCapitals(html: String, classes: Set<String>): String {
+        if (classes.isEmpty() && !html.contains("small-caps", ignoreCase = true) && !html.contains("uppercase", ignoreCase = true)) return html
+        return INLINE_ELEMENT.replace(html) { m ->
+            if (!isStyledAsCapitals(m.groupValues[2], classes)) return@replace m.value
+            val inner = TEXT_BETWEEN_TAGS.replace(m.groupValues[3]) { t ->
+                // an entity such as &eacute; keeps its spelling: only the text around entities is raised
+                ENTITY_REGEX.split(t.value).zip(ENTITY_REGEX.findAll(t.value).map { it.value }.toList() + "").joinToString("") { (text, entity) -> text.uppercase() + entity }
+            }
+            "<${m.groupValues[1]}${m.groupValues[2]}>$inner</${m.groupValues[1]}>"
         }
     }
 

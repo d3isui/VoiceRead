@@ -391,7 +391,15 @@ class VoiceReadRepository(
         for (e in entities) {
             val rank = if (complete) update.ranks[e.characterId] ?: e.rankOrder else e.rankOrder
             val gender = update.genders[e.characterId]?.name ?: e.gender
-            if (rank != e.rankOrder || gender != e.gender) changed.add(e.copy(rankOrder = rank, gender = gender))
+            var now = e.copy(rankOrder = rank, gender = gender)
+            // once the director has read the whole book, the numbers shown are its numbers: they are
+            // the lines the character will really speak, not what the phone's quick scan guessed
+            if (complete && e.rankOrder in 1..FastCastScanner.MAX_TOP_NAMED) {
+                val lines = update.counts[e.characterId] ?: 0
+                val chapters = update.chapters[e.characterId] ?: 0
+                now = now.copy(dialogueCount = lines, chaptersAppeared = chapters, roleSummary = PcDirector.summary(rank, lines, chapters))
+            }
+            if (now != e) changed.add(now)
         }
         for (cp in update.added) {
             changed.add(
@@ -400,7 +408,7 @@ class VoiceReadRepository(
                     characterId = cp.id,
                     rankOrder = if (complete) cp.rankOrder else nextRank++,
                     canonicalName = cp.canonicalName,
-                    roleSummary = cp.roleSummary,
+                    roleSummary = if (complete) PcDirector.summary(cp.rankOrder, cp.dialogueCount, cp.chaptersAppeared) else cp.roleSummary,
                     gender = cp.gender.name,
                     dialogueCount = cp.dialogueCount,
                     chaptersAppeared = cp.chaptersAppeared,
