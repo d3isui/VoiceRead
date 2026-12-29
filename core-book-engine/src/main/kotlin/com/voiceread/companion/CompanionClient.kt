@@ -22,7 +22,10 @@ import java.util.Base64
  * same network, which is the usual trade-off for a home-network service with no certificates.
  */
 class CompanionClient(address: String, private val pairingCode: String) {
-    class CompanionException(message: String) : Exception(message)
+    open class CompanionException(message: String) : Exception(message)
+
+    /** The connection failed or was cut; the PC never answered. */
+    class UnreachableException(message: String) : CompanionException(message)
 
     /** The server no longer knows this voice (it was restarted): register it again and retry. */
     class UnknownVoiceException(message: String) : Exception(message)
@@ -104,6 +107,7 @@ class CompanionClient(address: String, private val pairingCode: String) {
         }
         directingCancelled = false
         val deadline = System.nanoTime() + DIRECTOR_LOADING_WAIT_MS * 1_000_000L
+        var dropped = 0
         while (true) {
             if (directingCancelled) throw CompanionException("Stopped.")
             val conn = try {
@@ -131,9 +135,18 @@ class CompanionClient(address: String, private val pairingCode: String) {
                 if (code !in 200..299) throw failure(code, readError(conn))
                 val raw = conn.inputStream.use { it.readBytes() }.toString(Charsets.UTF_8)
                 return directorAnswer(raw)
+            } catch (e: java.net.SocketTimeoutException) {
+                if (directingCancelled) throw CompanionException("Stopped.")
+                throw CompanionException("The PC took too long to answer. Check on the PC that the companion is still running.")
             } catch (e: IOException) {
                 if (directingCancelled) throw CompanionException("Stopped.")
-                throw CompanionException(unreachableMessage(e))
+                // A long wait for an answer is easily cut: the phone's Wi-Fi hops to another access
+                // point, or Android closes the connection. The question is the same every time, so
+                // it is simply asked again, a few times over a few minutes.
+                if (dropped >= RETRY_PAUSES_S.size) throw CompanionException(unreachableMessage(e))
+                conn.disconnect()
+                pauseBeforeRetry(RETRY_PAUSES_S[dropped++]) { directingCancelled }
+                continue
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 throw CompanionException("Stopped.")
@@ -164,7 +177,18 @@ class CompanionClient(address: String, private val pairingCode: String) {
             ",\"response_format\":\"wav\"" +
             ",\"max_new_tokens\":${(text.length * 3).coerceIn(200, 900)}}"
         val wav = try {
-            requestBytes("/v1/audio/speech", "POST", json, 8_000, 900_000)
+            var attempt = 0
+            var got: ByteArray? = null
+            while (got == null) {
+                try {
+                    got = requestBytes("/v1/audio/speech", "POST", json, 8_000, 900_000)
+                } catch (e: UnreachableException) {
+                    // a dropped connection: ask again, as the director does
+                    if (attempt >= 2) throw e
+                    pauseBeforeRetry(RETRY_PAUSES_S[attempt++]) { false }
+                }
+            }
+            got
         } catch (e: CompanionException) {
             if (e.message.orEmpty().contains("voice-design model")) {
                 throw CompanionException(
@@ -289,8 +313,10 @@ class CompanionClient(address: String, private val pairingCode: String) {
             val code = conn.responseCode
             if (code !in 200..299) throw failure(code, readError(conn))
             return conn.inputStream.use { it.readBytes() }
+        } catch (e: java.net.SocketTimeoutException) {
+            throw CompanionException("The PC took too long to answer. Check on the PC that the companion is still running.")
         } catch (e: IOException) {
-            throw CompanionException(unreachableMessage(e))
+            throw UnreachableException(unreachableMessage(e))
         } finally {
             conn.disconnect()
         }
@@ -335,6 +361,26 @@ class CompanionClient(address: String, private val pairingCode: String) {
         const val DIRECTOR_MODEL = "director"
         private const val DIRECTOR_READ_MS = 30 * 60 * 1000
         private const val DIRECTOR_LOADING_WAIT_MS = 5 * 60 * 1000L
+
+        /** Seconds to wait before asking again after a connection was cut: about three minutes in all. */
+        private val RETRY_PAUSES_S = intArrayOf(3, 6, 12, 20, 30, 30, 40, 40)
+
+        /** Shortened by tests. */
+        @Volatile
+        internal var retryPauseScale = 1.0
+
+        private fun pauseBeforeRetry(seconds: Int, stop: () -> Boolean) {
+            val until = System.nanoTime() + (seconds * retryPauseScale * 1e9).toLong()
+            try {
+                while (System.nanoTime() < until) {
+                    if (stop()) throw CompanionException("Stopped.")
+                    Thread.sleep(minOf(200L, ((until - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)))
+                }
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CompanionException("Stopped.")
+            }
+        }
 
         /** The text of the director's reply, taken out of the chat answer that carries it. */
         internal fun directorAnswer(raw: String): String {

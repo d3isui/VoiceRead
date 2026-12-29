@@ -282,12 +282,12 @@ jobs:
           export VOICEREAD_COMPANION_DISCOVERY=1
           export VOICEREAD_COMPANION_DIRECTOR=1
           ./gradlew -p windows :core-book-engine:test :core-cast-analyzer:test --no-daemon --info \
-            | grep -E "live synthesis|voice design|cloned from|discovery found|director scenes|tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
+            | grep -E "live synthesis|voice design|voice casting|cloned from|discovery found|director scenes|tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
           # the filter above hides the exit code, so ask Gradle's own report
           python3 - <<'PY'
           import glob, sys, xml.etree.ElementTree as ET
           total = failed = skipped = 0
-          live = director = None
+          live = director = casting = None
           for f in glob.glob('core-*/build/test-results/test/*.xml'):
               r = ET.parse(f).getroot()
               total += int(r.get('tests')); failed += int(r.get('failures')) + int(r.get('errors')); skipped += int(r.get('skipped'))
@@ -296,9 +296,11 @@ jobs:
                   live = counts
               if 'PcDirectorLiveTest' in f:
                   director = counts
-          print(f"unit tests: {total} run, {failed} failed, {skipped} skipped; live client tests: {live}; live director tests: {director}")
+              if 'VoiceCastingLiveTest' in f:
+                  casting = counts
+          print(f"unit tests: {total} run, {failed} failed, {skipped} skipped; live client tests: {live}; live director tests: {director}; live voice casting tests: {casting}")
           # nothing may be skipped here: the tests that need a real server and a real director have them
-          if total == 0 or failed or skipped or live is None or live[0] < 2 or director is None or director[0] < 2:
+          if total == 0 or failed or skipped or live is None or live[0] < 2 or director is None or director[0] < 2 or casting is None or casting[0] < 2:
               sys.exit(1)
           PY
 

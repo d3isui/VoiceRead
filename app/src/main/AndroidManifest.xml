@@ -58,6 +58,16 @@
                 android:value="Floating voice recorder capsule controls" />
         </service>
 
+        <!-- English fork: the notification that keeps the PC director's connection alive with the screen off -->
+        <service
+            android:name=".service.DirectorJobService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Reads a book with the user's own PC over the local network while the screen is off" />
+        </service>
+
         <!-- 系统控制中心快捷开关磁贴：一键开启/关闭声阅悬浮球 -->
         <service
             android:name=".service.RecordQuickTileService"

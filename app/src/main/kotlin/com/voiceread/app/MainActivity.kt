@@ -1504,8 +1504,12 @@ class MainActivity : ComponentActivity() {
             chaptersDone = directorChaptersDone.coerceAtMost(currentBook.totalChapters),
             chaptersTotal = currentBook.totalChapters,
             message = if (directorJob.bookId == bookId && !directorJob.running) directorJob.message else "",
-            failed = directorJob.bookId == bookId && directorJob.failed
+            failed = directorJob.bookId == bookId && directorJob.failed,
+            progress = if (directorJob.bookId == bookId) directorJob.progressLine() else ""
         )
+        // English fork: voices from the book
+        val directorStore = remember { com.voiceread.app.data.DirectorStore.of(this@MainActivity) }
+        val casting = remember(bookId, directorChanges) { directorStore.loadCasting(bookId) }
         val effectiveVoices = remember(voices) {
             if (appInstance.modelManager.isBertCustomVitsReady()) {
                 val builtIns = com.voiceread.app.service.TtsPlaybackController.builtInBertVoices()
@@ -1562,7 +1566,29 @@ class MainActivity : ComponentActivity() {
                 val charName = characters.firstOrNull { it.characterId == charId }?.canonicalName ?: "Character"
                 onGoRecordNewVoice(charId, charName)
             },
-            onStartMultiVoiceReading = onStartReading
+            onStartMultiVoiceReading = onStartReading,
+            casting = casting,
+            defaultAccent = directorStore.defaultAccent,
+            onMakeVoices = { skip, accent ->
+                val target = selectedPc
+                if (target == null) {
+                    emitMessage("Add your PC under Models → PC companion first")
+                } else {
+                    directorStore.defaultAccent = accent
+                    appInstance.directorRunner.start(
+                        currentBook.id, target, redo = false,
+                        voices = com.voiceread.app.service.VoicePlan(skip, accent)
+                    )
+                }
+            },
+            onRecastVoice = { charId, words ->
+                val target = selectedPc
+                if (target == null) {
+                    emitMessage("Add your PC under Models → PC companion first")
+                } else {
+                    appInstance.directorRunner.recast(currentBook.id, target, charId, words, directorStore.defaultAccent)
+                }
+            }
         )
     }
 

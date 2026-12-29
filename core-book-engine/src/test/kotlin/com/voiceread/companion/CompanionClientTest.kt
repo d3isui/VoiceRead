@@ -56,4 +56,92 @@ class CompanionClientTest {
     fun textIsEscapedForJson() {
         assertEquals("She said \\\"go\\\"\\n\\tnow \\\\ \\u0001", CompanionClient.escape("She said \"go\"\n\tnow \\ \u0001"))
     }
+
+    /**
+     * A stand-in PC on this machine. The first [drops] connections are cut without an answer, the way
+     * a phone sees it when its Wi-Fi hops or Android closes the connection; the rest get [reply].
+     */
+    private class FlakyPc(private val drops: Int, private val reply: String) : AutoCloseable {
+        private val server = java.net.ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val address: String get() = "127.0.0.1:${server.localPort}"
+        @Volatile var connections = 0
+        private val thread = Thread {
+            try {
+                while (true) {
+                    val socket = server.accept()
+                    val n = ++connections
+                    socket.use { s ->
+                        val input = s.getInputStream()
+                        val head = StringBuilder()
+                        while (!head.endsWith("\r\n\r\n")) {
+                            val b = input.read()
+                            if (b < 0) break
+                            head.append(b.toChar())
+                        }
+                        val length = Regex("(?i)content-length: (\\d+)").find(head)?.groupValues?.get(1)?.toInt() ?: 0
+                        var read = 0
+                        val buffer = ByteArray(4096)
+                        while (read < length) {
+                            val got = input.read(buffer, 0, minOf(buffer.size, length - read))
+                            if (got < 0) break
+                            read += got
+                        }
+                        if (n > drops) {
+                            val body = reply.toByteArray(Charsets.UTF_8)
+                            s.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray())
+                            s.getOutputStream().write(body)
+                            s.getOutputStream().flush()
+                        }
+                    }
+                }
+            } catch (e: java.io.IOException) {
+                // closed
+            }
+        }.apply { isDaemon = true; start() }
+
+        override fun close() = server.close()
+    }
+
+    private val answer = """{"choices":[{"message":{"content":"{\"people\":[]}"}}]}"""
+
+    @Test
+    fun aQuestionToTheDirectorIsAskedAgainWhenTheConnectionIsCut() {
+        CompanionClient.retryPauseScale = 0.01
+        try {
+            FlakyPc(drops = 3, reply = answer).use { pc ->
+                assertEquals("{\"people\":[]}", CompanionClient(pc.address, "code").direct("s", "u", "root ::= \"x\"", 50))
+                assertEquals(4, pc.connections)
+            }
+        } finally {
+            CompanionClient.retryPauseScale = 1.0
+        }
+    }
+
+    @Test
+    fun aPcThatStaysAwayIsReportedAfterAFewTries() {
+        CompanionClient.retryPauseScale = 0.001
+        try {
+            FlakyPc(drops = 100, reply = answer).use { pc ->
+                val error = runCatching { CompanionClient(pc.address, "code").direct("s", "u", "root ::= \"x\"", 50) }.exceptionOrNull()
+                assertTrue(error is CompanionClient.CompanionException)
+                assertTrue(error!!.message!!.contains("Can't reach the PC companion"))
+                assertEquals(9, pc.connections)
+            }
+        } finally {
+            CompanionClient.retryPauseScale = 1.0
+        }
+    }
+
+    @Test
+    fun stoppingEndsTheWaitBetweenTries() {
+        CompanionClient.retryPauseScale = 1.0
+        FlakyPc(drops = 100, reply = answer).use { pc ->
+            val client = CompanionClient(pc.address, "code")
+            val started = System.nanoTime()
+            Thread { Thread.sleep(400); client.cancelDirecting() }.start()
+            val error = runCatching { client.direct("s", "u", "root ::= \"x\"", 50) }.exceptionOrNull()
+            assertEquals("Stopped.", error?.message)
+            assertTrue((System.nanoTime() - started) / 1_000_000 < 3_000)
+        }
+    }
 }

@@ -8,12 +8,14 @@ import com.voiceread.book.EpubChapterLoader
 import com.voiceread.book.TxtChapterIndexer
 import com.voiceread.cast.AutoCastMatcher
 import com.voiceread.cast.CastScanReport
+import com.voiceread.cast.CastingEntry
 import com.voiceread.cast.CharacterProfile
 import com.voiceread.cast.DirectorLabel
 import com.voiceread.cast.FastCastScanner
 import com.voiceread.cast.PcDirector
 import com.voiceread.companion.CompanionClient
 import com.voiceread.cast.ScriptLine
+import com.voiceread.cast.VoiceCasting
 import com.voiceread.cast.VoiceGender
 import com.voiceread.cast.VoiceSlotInfo
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +34,9 @@ class VoiceReadRepository(
         /** How a book's speakers are worked out: by the scanner on the phone, or by the director on the PC. */
         const val MODE_FAST = "FAST_ZERO_MODEL"
         const val MODE_PC_DIRECTOR = "PC_DIRECTOR"
+
+        /** A voice the PC made for one character from the book's description of them. */
+        const val SOURCE_BOOK = "BOOK"
     }
 
     val booksDir = File(context.filesDir, "books").apply { mkdirs() }
@@ -286,9 +291,14 @@ class VoiceReadRepository(
     }
 
     suspend fun autoAssignCastVoices(bookId: String, topX: Int) = withContext(Dispatchers.IO) {
-        val chars = db.bookDao().getCharacters(bookId).map { it.toDomain() }
+        val entities = db.bookDao().getCharacters(bookId)
+        val chars = entities.map { it.toDomain() }
+        // English fork: a voice made for a character from the book stays with that character
+        val sheet = directorStore.loadCasting(bookId)
+        val keep = entities.filter { it.assignedVoiceId.isNotEmpty() && sheet[it.characterId]?.voiceId == it.assignedVoiceId }
+            .associate { it.characterId to it.assignedVoiceId }
         val voices = buildCastCandidateVoices()
-        val autoMap = AutoCastMatcher.autoAssignVoices(chars, topX, voices)
+        val autoMap = AutoCastMatcher.autoAssignVoices(chars, topX, voices, keep)
         for ((charId, voiceId) in autoMap) {
             db.bookDao().assignVoice(bookId, charId, voiceId)
         }
@@ -302,8 +312,9 @@ class VoiceReadRepository(
         // English fork: the built-in voices belong to the Chinese-only engine, so casting
         // uses only the voices the user has recorded or imported.
         val builtInIds = com.voiceread.app.service.TtsPlaybackController.builtInBertVoices().map { it.id }.toSet()
+        // a voice made for one character of a book is not handed round to others
         return db.voiceProfileDao().getAll()
-            .filter { it.id !in builtInIds }
+            .filter { it.id !in builtInIds && it.sourceType != SOURCE_BOOK }
             .map { it.toSlotInfo() }
     }
 
@@ -410,6 +421,153 @@ class VoiceReadRepository(
     }
 
     fun directorChaptersDone(bookId: String): Int = directorStore.chaptersDone(bookId)
+
+    // ------------------------------------------------------------------ English fork: voices from the book
+
+    class VoicesOutcome(val made: List<String>, val unclear: List<String>, val stopped: Boolean)
+
+    /** What a book says about each named character, gathered over all its chapters. */
+    private fun voiceNotes(book: BookEntity, chapters: List<BookChapterEntity>, chars: List<CharacterProfile>): Map<String, VoiceCasting.Notes> {
+        val collector = VoiceCasting.Collector(chars)
+        for (ch in chapters) {
+            val paragraphs = readChapterParagraphs(book, ch)
+            val scanned = FastCastScanner.parseChapterScript(paragraphs, chars, FastCastScanner.MAX_TOP_NAMED)
+            val labels = directorStore.load(book.id, ch.chapterIndex)?.labels
+            collector.add(if (labels != null) PcDirector.apply(scanned, labels, chars, FastCastScanner.MAX_TOP_NAMED) else scanned)
+        }
+        return collector.notes()
+    }
+
+    /** Asks the director how one character should sound and writes the answer on the book's casting sheet. */
+    private suspend fun describeVoice(
+        book: BookEntity,
+        cp: CharacterProfile,
+        notes: VoiceCasting.Notes?,
+        client: CompanionClient,
+        accent: VoiceCasting.DefaultAccent
+    ): CastingEntry? {
+        val shown = notes ?: VoiceCasting.Notes(cp, emptyList(), emptyList())
+        val ask = VoiceCasting.ask(shown)
+        val brief = VoiceCasting.parse(client.direct(ask.system, ask.user, ask.grammar, ask.maxTokens), shown) ?: return null
+        if (cp.gender == VoiceGender.NEUTRAL && brief.gender != VoiceGender.NEUTRAL) {
+            db.bookDao().updateCharacterGender(book.id, cp.id, brief.gender.name)
+        }
+        val sheet = directorStore.loadCasting(book.id)
+        val entry = CastingEntry(cp.id, VoiceCasting.describe(brief, accent), brief.clues, sheet[cp.id]?.voiceId.orEmpty())
+        directorStore.saveCasting(book.id, (sheet + (cp.id to entry)).values)
+        return entry
+    }
+
+    /**
+     * Has the PC make a voice from [description] and gives it to the character: the clip is saved in
+     * this phone's voice library like any other voice, so it works with every engine. A voice made
+     * earlier for the same character is removed unless someone still speaks with it.
+     */
+    private suspend fun makeBookVoice(book: BookEntity, characterId: String, description: String, client: CompanionClient) {
+        val character = db.bookDao().getCharacters(book.id).firstOrNull { it.characterId == characterId }
+            ?: throw IllegalStateException("That character is no longer in the book.")
+        val wav = client.designVoice(description, com.voiceread.companion.VoicePresets.REFERENCE_TEXT)
+        val voiceId = "v_${UUID.randomUUID().toString().take(8)}"
+        val dir = File(voicesDir, voiceId).apply { mkdirs() }
+        val clip = File(dir, "designed_24k.wav")
+        clip.writeBytes(wav)
+        val gender = character.gender.takeIf { it == "MALE" || it == "FEMALE" }
+            ?: com.voiceread.companion.VoicePresets.guessGender(description)
+        db.voiceProfileDao().upsert(
+            VoiceProfileEntity(
+                id = voiceId,
+                customName = VoiceCasting.voiceName(character.canonicalName, book.title),
+                gender = gender,
+                f0MedianHz = 0f,
+                isBuiltIn = false,
+                isNarratorPreferred = false,
+                sourceType = SOURCE_BOOK,
+                dirPath = dir.absolutePath,
+                cleanWavPath = clip.absolutePath,
+                rawWavPath = clip.absolutePath,
+                refText = com.voiceread.companion.VoicePresets.REFERENCE_TEXT,
+                durationSec = com.voiceread.companion.WavInfo.read(wav)?.durationSec ?: 0f
+            )
+        )
+        db.bookDao().assignVoice(book.id, characterId, voiceId)
+        val sheet = directorStore.loadCasting(book.id)
+        val before = sheet[characterId]
+        directorStore.saveCasting(
+            book.id,
+            (sheet + (characterId to CastingEntry(characterId, description, before?.clues.orEmpty(), voiceId))).values
+        )
+        val old = before?.voiceId.orEmpty()
+        if (old.isNotEmpty() && old != voiceId && db.bookDao().countAssigned(old) == 0) {
+            db.voiceProfileDao().getById(old)?.takeIf { it.sourceType == SOURCE_BOOK }?.let { deleteVoiceProfile(it) }
+        }
+    }
+
+    /**
+     * "Voices from the book": for every character with a voice of their own (the Top-X), except those
+     * in [skip], the director describes the voice from what the book says and the PC makes it.
+     * All the descriptions come first, then all the voices, so the PC loads each model once.
+     */
+    suspend fun castVoices(
+        bookId: String,
+        client: CompanionClient,
+        skip: Set<String>,
+        accent: VoiceCasting.DefaultAccent,
+        shouldStop: () -> Boolean,
+        onProgress: (phase: String, who: String, step: Int, steps: Int) -> Unit
+    ): VoicesOutcome = withContext(Dispatchers.IO) {
+        val book = db.bookDao().getById(bookId) ?: throw IllegalStateException("That book is no longer on the shelf.")
+        val chars = db.bookDao().getCharacters(bookId).map { it.toDomain() }
+        val targets = VoiceCasting.castable(chars, book.castTopX).filter { it.id !in skip }
+        if (targets.isEmpty()) return@withContext VoicesOutcome(emptyList(), emptyList(), false)
+        onProgress("notes", "", 0, targets.size)
+        val notes = voiceNotes(book, db.bookDao().getChapters(bookId), chars)
+
+        val described = ArrayList<Pair<CharacterProfile, CastingEntry>>()
+        val unclear = ArrayList<String>()
+        for ((i, cp) in targets.withIndex()) {
+            if (shouldStop()) return@withContext VoicesOutcome(emptyList(), unclear, true)
+            onProgress("describe", cp.canonicalName, i + 1, targets.size)
+            val entry = describeVoice(book, cp, notes[cp.id], client, accent)
+            if (entry == null) unclear.add(cp.canonicalName) else described.add(cp to entry)
+        }
+        val made = ArrayList<String>()
+        for ((i, pair) in described.withIndex()) {
+            if (shouldStop()) return@withContext VoicesOutcome(made, unclear, true)
+            val (cp, entry) = pair
+            onProgress("voice", cp.canonicalName, i + 1, described.size)
+            makeBookVoice(book, cp.id, entry.description, client)
+            made.add(cp.canonicalName)
+        }
+        VoicesOutcome(made, unclear, false)
+    }
+
+    /**
+     * One character again. With [description] the PC makes a voice from exactly those words; without,
+     * the director is asked afresh first.
+     */
+    suspend fun recastVoice(
+        bookId: String,
+        characterId: String,
+        description: String?,
+        client: CompanionClient,
+        accent: VoiceCasting.DefaultAccent,
+        onProgress: (phase: String, who: String, step: Int, steps: Int) -> Unit
+    ): VoicesOutcome = withContext(Dispatchers.IO) {
+        val book = db.bookDao().getById(bookId) ?: throw IllegalStateException("That book is no longer on the shelf.")
+        val chars = db.bookDao().getCharacters(bookId).map { it.toDomain() }
+        val cp = chars.firstOrNull { it.id == characterId } ?: throw IllegalStateException("That character is no longer in the book.")
+        val words = if (!description.isNullOrBlank()) description.trim() else {
+            onProgress("describe", cp.canonicalName, 1, 1)
+            val notes = voiceNotes(book, db.bookDao().getChapters(bookId), chars)
+            describeVoice(book, cp, notes[cp.id], client, accent)?.description
+                ?: return@withContext VoicesOutcome(emptyList(), listOf(cp.canonicalName), false)
+        }
+        onProgress("voice", cp.canonicalName, 1, 1)
+        makeBookVoice(book, cp.id, words, client)
+        VoicesOutcome(listOf(cp.canonicalName), emptyList(), false)
+    }
+
+    fun castingSheet(bookId: String): Map<String, CastingEntry> = directorStore.loadCasting(bookId)
 
     suspend fun assignVoiceToCharacter(bookId: String, characterId: String, voiceId: String) = withContext(Dispatchers.IO) {
         db.bookDao().assignVoice(bookId, characterId, voiceId)

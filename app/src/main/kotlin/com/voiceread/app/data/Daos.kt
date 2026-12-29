@@ -105,6 +105,10 @@ interface BookDao {
     @Query("DELETE FROM book_characters WHERE bookId = :bookId")
     suspend fun deleteCharacters(bookId: String)
 
+    /** English fork: how many characters, in any book, speak with this voice. */
+    @Query("SELECT COUNT(*) FROM book_characters WHERE assignedVoiceId = :voiceId")
+    suspend fun countAssigned(voiceId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLineOverride(override: LineSpeakerOverrideEntity)
 

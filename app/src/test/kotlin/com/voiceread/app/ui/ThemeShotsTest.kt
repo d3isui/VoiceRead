@@ -7,7 +7,11 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -29,7 +33,12 @@ import com.voiceread.app.ui.theme.DarkMode
 import com.voiceread.app.ui.theme.LocalVoiceReadColors
 import com.voiceread.app.ui.theme.VoiceReadTheme
 import com.voiceread.app.ui.theme.themeBackdrop
+import androidx.compose.ui.unit.dp
+import com.voiceread.app.ui.screens.VoiceBriefContent
+import com.voiceread.app.ui.screens.VoicesFromBookContent
+import com.voiceread.cast.CastingEntry
 import com.voiceread.cast.ScriptLine
+import com.voiceread.cast.VoiceCasting
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -170,11 +179,36 @@ class ThemeShotsTest {
         }
     }
 
+    private val sheet = mapOf(
+        "a" to CastingEntry("a", "A woman in her thirties with a General American accent. A mid-pitched, warm, steady voice. Speaks at a steady pace, dry and unhurried.", listOf("her low, even voice", "said Anna drily"), "v1"),
+        "t" to CastingEntry("t", "A man in his fifties with a General American accent. A low-pitched, rough, tired voice. Speaks slowly, sparing with words.", emptyList(), "")
+    )
+
+    @Test
+    fun voicesFromTheBook() {
+        for ((theme, dark) in listOf(AppTheme.MORNING_PAPER to false, AppTheme.CYBERPUNK to true, AppTheme.WARM_HUG to false)) {
+            shoot("bookvoices-${theme.name.lowercase()}", theme, dark) {
+                Surface(color = LocalVoiceReadColors.current.surface, modifier = Modifier.fillMaxSize()) {
+                  Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
+                    VoicesFromBookContent(
+                        cast = people.filter { it.rankOrder in 1..30 }.map { if (it.characterId == "a") it.copy(assignedVoiceId = "v1") else it.copy(assignedVoiceId = "v2") },
+                        voiceNames = voices.associate { it.id to it.customName }, casting = sheet, readsFirst = true,
+                        skip = setOf("a"), onToggle = {}, accent = VoiceCasting.DefaultAccent.AMERICAN, onAccent = {}
+                    )
+                    VoiceBriefContent(name = "Anna", clues = sheet.getValue("a").clues, words = sheet.getValue("a").description, onWords = {}, canAsk = true, onAskAgain = {})
+                  }
+                }
+            }
+        }
+    }
+
     @Test
     fun cast() {
         for ((theme, dark) in some) shoot("cast-${theme.name.lowercase()}", theme, dark) {
             CastMappingScreen(
-                book = books[0], characters = people, voices = voices, director = DirectorPanel(), playingPreviewPath = null,
+                book = books[0], characters = people.map { if (it.characterId == "a") it.copy(assignedVoiceId = "v1") else it }, voices = voices,
+                director = DirectorPanel(pcName = "Desk", chaptersDone = 12, chaptersTotal = 12), playingPreviewPath = null,
+                casting = sheet,
                 onBack = {}, onTopXChanged = {}, onModeChanged = {}, onRunDirector = {}, onStopDirector = {},
                 onAutoAssignClick = {}, onAssignVoice = { _, _ -> }, onToggleCharacterGender = { _, _ -> },
                 onTogglePreviewVoice = {}, onGoRecordNewVoice = {}, onStartMultiVoiceReading = {}

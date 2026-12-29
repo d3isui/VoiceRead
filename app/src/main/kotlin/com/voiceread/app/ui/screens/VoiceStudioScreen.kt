@@ -321,9 +321,9 @@ fun VoiceStudioScreen(
         }
 
         // 2. 本地录制声线 vs 3. 本地上传/导入声线（分区清晰隔离）
-        val describedVoices = voices.filter { !it.isBuiltIn && it.sourceType == "DESIGN" }
+        val describedVoices = voices.filter { !it.isBuiltIn && (it.sourceType == "DESIGN" || it.sourceType == "BOOK") }
         val recordedVoices = voices.filter {
-            !it.isBuiltIn && it.sourceType != "IMPORT" && it.sourceType != "BUILTIN" && it.sourceType != "DESIGN"
+            !it.isBuiltIn && it.sourceType != "IMPORT" && it.sourceType != "BUILTIN" && it.sourceType != "DESIGN" && it.sourceType != "BOOK"
         }
         val importedVoices = voices.filter { !it.isBuiltIn && it.sourceType == "IMPORT" }
 

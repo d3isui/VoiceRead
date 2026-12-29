@@ -79,7 +79,7 @@ jobs:
           python3 - <<'PY'
           import base64, glob, io, os
           from PIL import Image
-          for kind, cols in (('reader', 8), ('library', 8), ('theater', 6), ('picker', 4), ('voices', 6), ('cast', 6)):
+          for kind, cols in (('reader', 8), ('library', 8), ('theater', 6), ('cast', 6), ('bookvoices', 3)):
               files = sorted(glob.glob(f'app/build/theme-shots/{kind}-*.png'))
               if not files: continue
               w = 300

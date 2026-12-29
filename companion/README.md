@@ -162,6 +162,23 @@ answers, so the PC is needed only for this one pass; listening afterwards works 
 any speech engine. Characters the fast scan missed are added to the list. A stopped run carries
 on where it left off, and your own corrections to a line always win.
 
+### Voices from the book
+
+On the same screen, **Voices from the book** goes one step further. For each character with a
+voice of their own, the director is shown what the book says about them (sentences such as "her
+voice was thin and papery", their age, a few of their lines) and decides how they should sound.
+This computer's "Describe a voice" model then makes that voice, and the phone saves it in its
+voice library, assigned to the character. If the director has not read the whole book yet, it
+does that first.
+
+A voice made this way is an ordinary voice on the phone: a short clip and its words. It works
+with the PC's speech and with the phone's own engines, and the PC is not needed again to use it.
+Tap the description under a character to see the words of the book the director went by, to
+change the description, or to have the voice made again; no two takes are identical.
+
+Where a book says nothing about how someone sounds, the director goes by their age and the way
+they talk, and says so. It needs both the director and "Describe a voice" switched on here.
+
 Things to know:
 
 - It needs **Voices** set to 2 or more in the app; with one voice everything is read by the

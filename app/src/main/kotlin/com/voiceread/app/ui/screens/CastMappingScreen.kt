@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -26,14 +29,18 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,7 +67,9 @@ import com.voiceread.app.ui.theme.readableOn
 import com.voiceread.app.ui.theme.themeBorder
 import com.voiceread.app.ui.theme.themeShape
 import com.voiceread.app.ui.theme.themeStyle
+import com.voiceread.cast.CastingEntry
 import com.voiceread.cast.FastCastScanner
+import com.voiceread.cast.VoiceCasting
 import kotlin.math.roundToInt
 
 /**
@@ -82,7 +91,9 @@ data class DirectorPanel(
     val chaptersDone: Int = 0,
     val chaptersTotal: Int = 0,
     val message: String = "",
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    /** What the job is doing right now, in words; "" when it is reading chapters or idle. */
+    val progress: String = ""
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -103,11 +114,20 @@ fun CastMappingScreen(
     onToggleCharacterGender: (characterId: String, currentGender: String) -> Unit,
     onTogglePreviewVoice: (String) -> Unit,
     onGoRecordNewVoice: (characterId: String) -> Unit,
-    onStartMultiVoiceReading: () -> Unit
+    onStartMultiVoiceReading: () -> Unit,
+    // English fork: voices from the book. What the director said about each character's voice, by character id.
+    casting: Map<String, CastingEntry> = emptyMap(),
+    defaultAccent: VoiceCasting.DefaultAccent = VoiceCasting.DefaultAccent.AMERICAN,
+    onMakeVoices: (skip: Set<String>, accent: VoiceCasting.DefaultAccent) -> Unit = { _, _ -> },
+    /** One character again: from [description] as written, or (null) from a fresh look at the book. */
+    onRecastVoice: (characterId: String, description: String?) -> Unit = { _, _ -> }
 ) {
     val colors = LocalVoiceReadColors.current
     val haptics = LocalHapticFeedback.current
     val voiceById = remember(voices) { voices.associateBy { it.id } }
+    var showVoicesDialog by remember { mutableStateOf(false) }
+    var briefFor by remember { mutableStateOf<BookCharacterEntity?>(null) }
+    val canAskPc = director.pcName != null && !director.running && !director.busyElsewhere
 
     var sliderTopX by remember(book.castTopX) { mutableIntStateOf(book.castTopX.coerceIn(1, 30)) }
     var pickingForChar by remember { mutableStateOf<BookCharacterEntity?>(null) }
@@ -218,7 +238,8 @@ fun CastMappingScreen(
                             val allRead = director.chaptersTotal > 0 && director.chaptersDone >= director.chaptersTotal
                             Text(
                                 text = when {
-                                    director.running -> "Reading chapter ${director.chapter.coerceAtLeast(1)} of ${director.total.coerceAtLeast(1)} on $pc. You can leave this screen; it carries on."
+                                    director.running && director.progress.isNotEmpty() -> "${director.progress} on $pc. You can leave this screen or lock the phone; it carries on."
+                                    director.running -> "Reading chapter ${director.chapter.coerceAtLeast(1)} of ${director.total.coerceAtLeast(1)} on $pc. You can leave this screen or lock the phone; it carries on."
                                     director.message.isNotEmpty() -> director.message
                                     pc == null -> "Add your PC under Models → PC companion, then come back here."
                                     director.busyElsewhere -> "The director is busy with another book."
@@ -260,6 +281,23 @@ fun CastMappingScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                                     )
+                                }
+                            }
+                            if (canAskPc) {
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    shape = themeShape(12.dp),
+                                    color = colors.accentSoft,
+                                    modifier = Modifier.clickable { showVoicesDialog = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, null, tint = colors.accent, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Voices from the book", color = colors.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -353,7 +391,9 @@ fun CastMappingScreen(
                     },
                     onToggleGender = { onToggleCharacterGender(cp.characterId, cp.gender) },
                     onPickVoiceClick = { pickingForChar = cp },
-                    onPlayAssignedVoice = { voiceById[cp.assignedVoiceId]?.cleanWavPath?.let(onTogglePreviewVoice) }
+                    onPlayAssignedVoice = { voiceById[cp.assignedVoiceId]?.cleanWavPath?.let(onTogglePreviewVoice) },
+                    casting = casting[cp.characterId],
+                    onOpenBrief = { briefFor = cp }
                 )
             }
 
@@ -409,6 +449,77 @@ fun CastMappingScreen(
                 )
             }
         }
+    }
+
+    if (showVoicesDialog) {
+        val allRead = director.chaptersTotal > 0 && director.chaptersDone >= director.chaptersTotal
+        // characters who already speak with a voice made from the book start unticked
+        var skip by remember {
+            mutableStateOf(
+                activeNamed.filter { c -> c.assignedVoiceId.isNotEmpty() && casting[c.characterId]?.voiceId == c.assignedVoiceId }
+                    .map { it.characterId }.toSet()
+            )
+        }
+        var accent by remember { mutableStateOf(defaultAccent) }
+        val count = activeNamed.count { it.characterId !in skip }
+        AlertDialog(
+            onDismissRequest = { showVoicesDialog = false },
+            title = { Text("Voices from the book") },
+            text = {
+                VoicesFromBookContent(
+                    cast = activeNamed,
+                    voiceNames = voiceById.mapValues { it.value.customName },
+                    casting = casting,
+                    readsFirst = !allRead,
+                    skip = skip,
+                    onToggle = { id -> skip = if (id in skip) skip - id else skip + id },
+                    accent = accent,
+                    onAccent = { accent = it }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = count > 0,
+                    onClick = {
+                        showVoicesDialog = false
+                        onMakeVoices(skip, accent)
+                    }
+                ) { Text(if (count == 1) "Make 1 voice" else "Make $count voices") }
+            },
+            dismissButton = { TextButton(onClick = { showVoicesDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    briefFor?.let { target ->
+        val entry = casting[target.characterId]
+        var words by remember(target.characterId, entry?.description) { mutableStateOf(entry?.description.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { briefFor = null },
+            title = { Text("${target.canonicalName}’s voice") },
+            text = {
+                VoiceBriefContent(
+                    name = target.canonicalName,
+                    clues = entry?.clues.orEmpty(),
+                    words = words,
+                    onWords = { words = it.take(400) },
+                    canAsk = canAskPc,
+                    onAskAgain = {
+                        briefFor = null
+                        onRecastVoice(target.characterId, null)
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = canAskPc && words.isNotBlank(),
+                    onClick = {
+                        briefFor = null
+                        onRecastVoice(target.characterId, words)
+                    }
+                ) { Text("Make this voice") }
+            },
+            dismissButton = { TextButton(onClick = { briefFor = null }) { Text("Close") } }
+        )
     }
 
     // 底部「同性别置顶」声线选择抽屉
@@ -479,7 +590,9 @@ private fun CharacterVoiceRowCard(
     onExpandToggle: () -> Unit,
     onToggleGender: () -> Unit,
     onPickVoiceClick: () -> Unit,
-    onPlayAssignedVoice: () -> Unit
+    onPlayAssignedVoice: () -> Unit,
+    casting: CastingEntry? = null,
+    onOpenBrief: () -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
     val avatarColor = Color(character.colorHex).readableOn(colors.surface)
@@ -602,6 +715,36 @@ private fun CharacterVoiceRowCard(
                 }
             }
 
+            // English fork: how the director says this character sounds, going by the book
+            if (casting != null && casting.description.isNotBlank()) {
+                Spacer(Modifier.height(9.dp))
+                Surface(
+                    shape = themeShape(10.dp),
+                    color = colors.surfaceElevated,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenBrief)
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Text(
+                            text = if (casting.voiceId.isNotEmpty() && casting.voiceId == assignedVoice?.id) "Voice from the book · tap to change" else "From the book · tap to make this voice",
+                            color = colors.textSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = casting.description,
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             AnimatedVisibility(visible = expanded && character.sampleLine.isNotBlank()) {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
                     Surface(
@@ -627,6 +770,135 @@ private fun CharacterVoiceRowCard(
                 }
             }
         }
+    }
+}
+
+/** English fork: what "Voices from the book" will do, and for whom. The inside of its dialog. */
+@Composable
+internal fun VoicesFromBookContent(
+    cast: List<BookCharacterEntity>,
+    voiceNames: Map<String, String>,
+    casting: Map<String, CastingEntry>,
+    readsFirst: Boolean,
+    skip: Set<String>,
+    onToggle: (characterId: String) -> Unit,
+    accent: VoiceCasting.DefaultAccent,
+    onAccent: (VoiceCasting.DefaultAccent) -> Unit
+) {
+    val colors = LocalVoiceReadColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            "The director looks at how the book describes each character. Your PC then makes a voice to match, " +
+                "and it is saved on this phone for that character.",
+            fontSize = 13.5.sp,
+            lineHeight = 19.sp
+        )
+        if (readsFirst) {
+            Text("The director reads the rest of the book first.", color = colors.textSecondary, fontSize = 12.5.sp)
+        }
+        if (cast.isEmpty()) {
+            Text(
+                "Only characters with a voice of their own get one made. Raise “Number of separate voices” first.",
+                color = colors.danger,
+                fontSize = 13.sp,
+                lineHeight = 18.sp
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 250.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                cast.forEach { c ->
+                    val fromBook = c.assignedVoiceId.isNotEmpty() && casting[c.characterId]?.voiceId == c.assignedVoiceId
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggle(c.characterId) }
+                    ) {
+                        Checkbox(checked = c.characterId !in skip, onCheckedChange = { onToggle(c.characterId) })
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(c.canonicalName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = when {
+                                    fromBook -> "Has a voice from the book"
+                                    voiceNames[c.assignedVoiceId] != null -> "Now: ${voiceNames[c.assignedVoiceId]}"
+                                    else -> "No voice yet"
+                                },
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            Text("Characters you untick keep the voice they have.", color = colors.textSecondary, fontSize = 12.sp)
+        }
+        Text("When the book names no accent", color = colors.textSecondary, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            VoiceCasting.DefaultAccent.entries.forEach { choice ->
+                val selected = choice == accent
+                Surface(
+                    shape = themeShape(14.dp),
+                    color = if (selected) colors.accent else colors.surfaceElevated,
+                    modifier = Modifier.clickable { onAccent(choice) }
+                ) {
+                    Text(
+                        text = choice.label,
+                        color = if (selected) colors.onAccent else colors.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** English fork: one character's voice description, with the words of the book behind it. The inside of its dialog. */
+@Composable
+internal fun VoiceBriefContent(
+    name: String,
+    clues: List<String>,
+    words: String,
+    onWords: (String) -> Unit,
+    canAsk: Boolean,
+    onAskAgain: () -> Unit
+) {
+    val colors = LocalVoiceReadColors.current
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState())
+    ) {
+        if (clues.isNotEmpty()) {
+            Text("The book says", color = colors.textSecondary, fontSize = 12.sp)
+            Text(clues.joinToString("   ") { "“$it”" }, fontSize = 13.5.sp, lineHeight = 19.sp)
+        } else {
+            Text(
+                "The director found nothing in the book about how $name sounds, so this goes by their age and the way they talk.",
+                color = colors.textSecondary,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp
+            )
+        }
+        OutlinedTextField(
+            value = words,
+            onValueChange = onWords,
+            label = { Text("Voice description") },
+            minLines = 3,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            "Change the words if they are wrong. Each take sounds a little different, even from the same words.",
+            color = colors.textSecondary,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
+        TextButton(enabled = canAsk, onClick = onAskAgain) { Text("Ask the director again") }
     }
 }
 
@@ -763,6 +1035,7 @@ private fun VoicePickerBottomSheetContent(
                                         isBuiltInVoice -> "Built-in"
                                         v.sourceType == "IMPORT" -> "Imported"
                                         v.sourceType == "DESIGN" -> "Described"
+                                        v.sourceType == "BOOK" -> "From a book"
                                         else -> "Recorded"
                                     }
                                     Surface(
