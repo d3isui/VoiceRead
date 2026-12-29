@@ -34,6 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import java.io.File
 import java.time.Duration
 
@@ -72,6 +73,9 @@ class ThemeShotsTest {
     )
 
     private fun shoot(name: String, theme: AppTheme, dark: Boolean, content: @Composable () -> Unit) {
+        // frames only come when the clock is moved: the theater's sound wave never comes to rest by itself
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         activity.setContent {
@@ -83,6 +87,8 @@ class ThemeShotsTest {
         view.draw(Canvas(bitmap))
         assertTrue("$name was not drawn", (0 until 40).map { bitmap.getPixel(bitmap.width / 2, it * bitmap.height / 40) }.distinct().size > 1)
         File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        activity.setContent { }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
         controller.pause().stop().destroy()
     }
 
