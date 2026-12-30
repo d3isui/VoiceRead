@@ -16,6 +16,17 @@ class PcDirectorTest {
     private fun scriptOf(scene: DirectorScenes.Scene, cast: List<CharacterProfile>): List<ScriptLine> =
         FastCastScanner.parseChapterScript(scene.paragraphs, cast, FastCastScanner.MAX_TOP_NAMED)
 
+    // these tests are about asking: every quotation is asked, none taken as given from the fast scan
+    @org.junit.Before
+    fun askEverything() {
+        PcDirector.takeGiven = false
+    }
+
+    @org.junit.After
+    fun asUsual() {
+        PcDirector.takeGiven = true
+    }
+
     /** A model that always knows: answers each numbered quotation with the scene's true speaker. */
     private fun oracle(
         truth: List<String>,
@@ -205,7 +216,8 @@ class PcDirectorTest {
             label(8, "No idea who.", "a voice")                   // no name, no gender
         )
         val all = PcDirector.apply(script, labels, cast, 30)
-        assertEquals(listOf("narrator", "anna", "tobias", "mrs_whitlow", FastCastScanner.ID_OTHER_MALE, "narrator", "anna", "anna", "narrator"), all.map { it.characterId })
+        assertEquals(listOf("narrator", "anna", "tobias", "mrs_whitlow", FastCastScanner.ID_OTHER_MALE, "narrator", "anna", "anna", FastCastScanner.ID_OTHER_MALE), all.map { it.characterId })
+        assertEquals("Other (a voice)", all[8].characterName)
         assertEquals("Other male (the old man)", all[4].characterName)
         assertEquals("Anna Reyes", all[1].characterName)
 

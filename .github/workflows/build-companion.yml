@@ -271,10 +271,19 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
 
+      # Whole novels in which people have marked who says every line: the Project Dialogism Novel
+      # Corpus (CC BY 4.0). Fetched here for measuring, at one fixed commit; never part of the app.
+      - name: Fetch the novels the speaker rules are measured on
+        run: |
+          git clone --quiet https://github.com/Priya22/project-dialogism-novel-corpus "$RUNNER_TEMP/novels"
+          git -C "$RUNNER_TEMP/novels" checkout --quiet e507a27b89a85c1e9710a897ad0b3f5a9ad73dc4
+          ls "$RUNNER_TEMP/novels/data" | wc -l
+
       - name: Run the phone's client code against the running companion
         run: |
           set -o pipefail
           chmod +x gradlew
+          export VOICEREAD_NOVEL_CORPUS="$RUNNER_TEMP/novels/data"
           export VOICEREAD_COMPANION_ADDRESS=127.0.0.1:8765
           export VOICEREAD_COMPANION_CODE="$(cat run/pairing-code.txt)"
           export VOICEREAD_COMPANION_WAV="$PWD/run/ref.wav"
@@ -282,7 +291,7 @@ jobs:
           export VOICEREAD_COMPANION_DISCOVERY=1
           export VOICEREAD_COMPANION_DIRECTOR=1
           ./gradlew -p windows :core-book-engine:test :core-cast-analyzer:test --no-daemon --info \
-            | grep -E "live synthesis|voice design|voice casting|cloned from|discovery found|director scenes|tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
+            | grep -E "live synthesis|voice design|voice casting|cloned from|discovery found|director scenes|novels, |tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
           # the filter above hides the exit code, so ask Gradle's own report
           python3 - <<'PY'
           import glob, sys, xml.etree.ElementTree as ET

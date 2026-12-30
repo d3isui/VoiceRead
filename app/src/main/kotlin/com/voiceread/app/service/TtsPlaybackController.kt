@@ -9,6 +9,7 @@ import android.media.AudioFormat
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.media.PlaybackParams
+import android.os.Build
 import android.os.DeadObjectException
 import android.net.wifi.WifiManager
 import android.os.IBinder
@@ -126,6 +127,11 @@ class TtsPlaybackController(
         private const val PREBUFFER_QWEN_SEC = 3.5f
         private const val HIGHLIGHT_POLL_MS = 25L
         private const val STAMP_AGE_NANOS = 200_000_000L
+        private const val KEEP_FED_POLL_MS = 10L
+        private const val KEEP_FED_PIECE_MS = 20
+        private const val KEEP_FED_AHEAD_MS = 60
+        private const val START_AFTER_MS = 50
+        private const val NOT_STARTING_MS = 300L
 
         val BUILTIN_CUSTOM_VOICE_SID0 = VoiceProfileEntity(
             id = BUILTIN_CUSTOM_VOICE_SID0_ID,
@@ -703,9 +709,50 @@ class TtsPlaybackController(
                     isPrebuffering = false
                 }
 
+                /**
+                 * Between two sentences the phone's own engine can take longer than the sentences
+                 * last. Left alone, the output runs dry, goes to sleep and has to wake for the next
+                 * one, and its clock is no use across the break. A trickle of silence keeps it
+                 * running: just enough to stay ahead, so the next sentence is not held up.
+                 */
+                val filler = FloatArray(DEFAULT_SAMPLE_RATE * KEEP_FED_PIECE_MS / 1000)
+                var lastTakenSeen = -1L
+                var takenSeenAt = 0L
+                fun keepTrackFed() {
+                    val track = audioTrack ?: return
+                    if (isPrebuffering) return
+                    runCatching {
+                        val taken = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                        val ahead = timeline.written - taken
+                        val now = SystemClock.elapsedRealtime()
+                        if (taken != lastTakenSeen) {
+                            lastTakenSeen = taken
+                            takenSeenAt = now
+                        }
+                        // Before Android 12 a track cannot be told to start early (see
+                        // ensureAudioTrackStarted): one that holds sound and is not playing it is
+                        // waiting for a full queue, and gets silence until it starts.
+                        val notStarting = Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+                            ahead > 0 && now - takenSeenAt > NOT_STARTING_MS
+                        if (ahead > audioTrackSampleRate * trackSpeed * KEEP_FED_AHEAD_MS / 1000 && !notStarting) return
+                        val n = minOf(filler.size, audioTrackSampleRate * KEEP_FED_PIECE_MS / 1000)
+                        val wrote = track.write(filler, 0, n, AudioTrack.WRITE_NON_BLOCKING)
+                        timeline.wroteFiller(wrote)
+                    }
+                }
+
                 var isFirstLine = true
-                for (pkt in packetQueue) {
-                    if (!isActive) break
+                var chapterDone = false
+                while (isActive && !chapterDone) {
+                    val next = packetQueue.tryReceive()
+                    val pkt = next.getOrNull()
+                    if (pkt == null) {
+                        if (next.isClosed) break
+                        // nothing to play yet: the engine is still making the next sentence
+                        keepTrackFed()
+                        delay(KEEP_FED_POLL_MS)
+                        continue
+                    }
                     when (pkt) {
                         is PlaybackPacket.LineStarted -> {
                             val needPrebuf = isFirstLine && !pkt.fromCache && pkt.prebufferSamples > 0
@@ -754,12 +801,13 @@ class TtsPlaybackController(
 
                         PlaybackPacket.ChapterDone -> {
                             flushPrebuffer()
-                            break
+                            chapterDone = true
                         }
                     }
                 }
                 // the chapter is over when its last word has been heard, not when it has been queued
                 if (isActive) playOut()
+                outputDelayMs()?.let { PerfLog.add("Sound output: about $it ms from the app to the ear") }
                 follower.cancel()
             }
 
@@ -1679,6 +1727,7 @@ class TtsPlaybackController(
     private var stampSpeed = 1f
     private var stampKnown = false
     private var stampReadAt = 0L
+    private var heardClock: HeardClock? = null
 
     /** English fork: the frame of the current track that is coming out of the speaker now. */
     private fun heardFrame(): Long = synchronized(stamp) {
@@ -1688,21 +1737,25 @@ class TtsPlaybackController(
             val now = System.nanoTime()
             // asking is not free, so a few times a second; in between the figure is carried forward
             if (track !== stampTrack || stampSpeed != trackSpeed || !stampKnown || now - stampReadAt > STAMP_AGE_NANOS) {
+                if (track !== stampTrack || heardClock == null) heardClock = HeardClock(audioTrackSampleRate)
                 stampKnown = track.getTimestamp(stamp)
                 stampTrack = track
                 stampSpeed = trackSpeed
                 stampReadAt = now
             }
-            SpeechTimeline.heardFrame(
+            val clock = heardClock ?: HeardClock(audioTrackSampleRate).also { heardClock = it }
+            clock.heard(
                 stampFrame = if (stampKnown) stamp.framePosition else -1L,
                 stampNanos = stamp.nanoTime,
                 nowNanos = now,
-                sampleRate = audioTrackSampleRate,
                 speed = trackSpeed,
                 taken = taken
             )
         }.getOrDefault(0L)
     }
+
+    /** The output's delay as measured on the current track, or null when it has not been measured. */
+    private fun outputDelayMs(): Long? = synchronized(stamp) { heardClock?.takeIf { it.measured }?.lagMs }
 
     private fun releaseAudioTrack() {
         runCatching {
@@ -1713,6 +1766,7 @@ class TtsPlaybackController(
         synchronized(stamp) {
             stampTrack = null
             stampKnown = false
+            heardClock = null
         }
         audioTrack = null
         audioTrackSampleRate = 0
@@ -1750,7 +1804,16 @@ class TtsPlaybackController(
             .setBufferSizeInBytes(maxOf(minBuf * 4, safeSr * 4 * 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-            .apply { play() }
+            .apply {
+                // English fork: by default a track plays nothing until its whole queue (two seconds
+                // here) has been filled, at its start and again after it has run dry for a second.
+                // A one-word sentence then sits unheard until enough of the NEXT sentence has been
+                // made, and the two come out together. Start as soon as there is sound instead.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { setStartThresholdInFrames((safeSr * START_AFTER_MS / 1000).coerceAtLeast(1)) }
+                }
+                play()
+            }
         audioTrackSampleRate = safeSr
         applyTrackSpeed()
         Log.i(TAG, "Started native AudioTrack at ${safeSr}Hz (zero resampling)")

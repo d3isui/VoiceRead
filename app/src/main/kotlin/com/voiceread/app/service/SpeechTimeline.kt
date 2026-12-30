@@ -55,6 +55,17 @@ class SpeechTimeline<T : Any>(private val onsetLevel: Float = 0.012f) {
         if (count > 0) written += count
     }
 
+    /**
+     * Silence put into the track only to keep the output running while the next sentence is being
+     * made. It is not part of that sentence, so it does not count as its opening silence.
+     */
+    @Synchronized
+    fun wroteFiller(count: Int) {
+        if (count <= 0) return
+        written += count
+        if (waiting != null) waitingFrom += count
+    }
+
     /** A sentence that never got loud enough is marked at its beginning. */
     @Synchronized
     fun lineEnded() = settle()
@@ -118,5 +129,81 @@ class SpeechTimeline<T : Any>(private val onsetLevel: Float = 0.012f) {
             val since = (nowNanos - stampNanos).coerceAtLeast(0L) / 1_000_000_000.0 * sampleRate * speed
             return minOf(stampFrame + since.toLong(), taken)
         }
+    }
+}
+
+/**
+ * English fork: which frame is coming out of the speaker now, for one audio track.
+ *
+ * Android says when a given frame left the speaker, and while sound flows without a break that
+ * figure can be carried forward. After a break it cannot: the figure is from before the break, and
+ * carried forward it runs past everything that has been played. That happens between every two
+ * sentences when the phone makes the speech itself and is slower than the reading. All that is then
+ * known is how many frames the mixer has taken, which is ahead of the speaker by the output's delay
+ * (a tenth of a second on the phone's speaker, several on Bluetooth): enough to show the sentence
+ * after a one-word sentence before the word has been heard.
+ *
+ * So the delay is measured whenever Android's figure can be believed, and used when it cannot.
+ */
+class HeardClock(private val sampleRate: Int) {
+    private var lagNanos = DEFAULT_LAG_NANOS
+    private var lastTaken = -1L
+    private var takenAtNanos = 0L
+    private var lastCallNanos = 0L
+    private var flowingSinceNanos = -1L
+    private var last = 0L
+
+    /** The output's delay as last measured, in milliseconds. */
+    val lagMs: Long @Synchronized get() = lagNanos / 1_000_000L
+
+    /** Whether [lagMs] was measured on this track, or is still the starting guess. */
+    var measured = false
+        @Synchronized get
+        private set
+
+    /**
+     * [stampFrame] left the speaker at [stampNanos]; negative when Android has no figure. [taken] is
+     * how many frames the mixer has taken from the track. The answer never goes backwards.
+     */
+    @Synchronized
+    fun heard(stampFrame: Long, stampNanos: Long, nowNanos: Long, speed: Float, taken: Long): Long {
+        val perNano = sampleRate * speed / 1e9
+        // is sound flowing, that is, has the mixer taken about as much as time has passed?
+        val expected = (nowNanos - lastCallNanos) * perNano
+        val flowing = lastTaken >= 0L && expected > 0 && taken - lastTaken >= expected * 0.8
+        if (!flowing) flowingSinceNanos = -1L else if (flowingSinceNanos < 0L) flowingSinceNanos = nowNanos
+        lastCallNanos = nowNanos
+        if (taken != lastTaken) {
+            lastTaken = taken
+            takenAtNanos = nowNanos
+        }
+        val age = (nowNanos - stampNanos).coerceAtLeast(0L)
+        val carried = if (stampFrame < 0L) Long.MAX_VALUE else stampFrame + (age * perNano).toLong()
+        val behind = taken - carried
+        val value = if (stampFrame >= 0L && behind > 0L && behind <= (MAX_LAG_NANOS * perNano).toLong()) {
+            // believable: behind the mixer, by no more than an output can be. The gap between the two
+            // is the output's delay only once sound has flowed for longer than that delay: at the
+            // start of a burst the speaker has not begun, and at its end the mixer has stopped.
+            if (age < FRESH_NANOS && flowingSinceNanos >= 0L && nowNanos - flowingSinceNanos >= SETTLED_NANOS) {
+                lagNanos = (behind / perNano).toLong().coerceIn(0L, MAX_LAG_NANOS)
+                measured = true
+            }
+            carried
+        } else {
+            // not believable. What the mixer has taken is heard one delay later; once it has taken
+            // nothing new for that long, all of it has been heard.
+            val idle = nowNanos - takenAtNanos
+            taken - ((lagNanos - idle).coerceAtLeast(0L) * perNano).toLong()
+        }
+        last = maxOf(last, minOf(value, taken))
+        return last
+    }
+
+    companion object {
+        /** Used until the delay has been measured: about what a phone's own speaker has. */
+        const val DEFAULT_LAG_NANOS = 120_000_000L
+        const val MAX_LAG_NANOS = 1_500_000_000L
+        private const val FRESH_NANOS = 400_000_000L
+        private const val SETTLED_NANOS = 1_000_000_000L
     }
 }

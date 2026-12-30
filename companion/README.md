@@ -186,6 +186,12 @@ Things to know:
   is asked about those lines like any others.
 - Once the director has read a whole book, the line counts on the Characters screen are its
   counts, not the phone's first guess.
+- A line with "said Anna" right beside it is taken as Anna's without asking the director; it is
+  asked about the lines that need reading the scene. Someone the book calls by what they are
+  ("said the Dean") is a character like any other.
+- After an update that changes how speakers are worked out, have the director read the book
+  again (**Read the book again**) to get the benefit. A book's list of characters is made when
+  the book is added; the director adds the ones it finds missing.
 - It needs **Voices** set to 2 or more in the app; with one voice everything is read by the
   narrator and there is nothing to direct.
 - By default it runs on the graphics card and needs an estimated 3 to 4 GB of its memory while

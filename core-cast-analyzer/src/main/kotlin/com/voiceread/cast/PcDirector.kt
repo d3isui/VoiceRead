@@ -49,6 +49,10 @@ object PcDirector {
     internal const val MAX_UTTERANCES = 30
     internal const val MAX_PASSAGE_CHARS = 5_000
     internal const val CONTEXT_CHARS = 1_200
+
+    /** How sure the fast scan must be of a line's speaker (a "said Anna" right beside it) for the director to take it as given. */
+    internal const val GIVEN = 0.99f
+    internal var takeGiven = true
     private const val MAX_NAME_CHARS = 60
 
     /** One stretch of speech: the dialogue lines of a single quotation. */
@@ -74,6 +78,7 @@ object PcDirector {
             "First you list the people in the passage, then you name who says each marked line. You answer in JSON only.\n\n" +
             "How to tell who is speaking:\n" +
             "- \"said X\", \"X asked\" and the like, next to a line, name its speaker.\n" +
+            "- A line with no number that begins with a name in brackets, like (Peter:), has been worked out already. Take it as certain.\n" +
             "- An action in the same paragraph as a line is usually done by its speaker.\n" +
             "- A name inside the quoted words is the person being spoken TO, not the speaker.\n" +
             "- With no other sign, two people talking take turns, each paragraph a new turn.\n" +
@@ -82,6 +87,7 @@ object PcDirector {
             "Mrs. Hale was at the window when her son came in. [[1]] “Mother, the car is here,” said Peter.\n" +
             "[[2]] “Tell him to wait.”\n" +
             "[[3]] “He won't, you know.” Peter picked up her bag.\n" +
+            "(Mrs. Hale:) “Then he can go without me,” said Mrs. Hale.\n" +
             "A porter put his head round the door. [[4]] “Any more for the station, madam?”\n" +
             "The notice on the wall said [[5]] “No Smoking”.\n" +
             "Example answer:\n" +
@@ -123,7 +129,45 @@ object PcDirector {
 
     // ------------------------------------------------------------------ asking
 
-    private class Piece(val text: String, val lines: List<ScriptLine>, val isDialogue: Boolean)
+    private val THE = Regex("""^[Tt]he\s+(?=[A-Z])""")
+
+    private class Piece(val text: String, val lines: List<ScriptLine>, val isDialogue: Boolean) {
+        /** Who the fast scan is sure says this, from a "said Anna" right beside it; null when it is not sure. */
+        val given: String? = if (!isDialogue || lines.any { it.confidence < GIVEN }) null else lines.first().let { line ->
+            when {
+                lines.any { it.characterId != line.characterId || it.characterName != line.characterName } -> null
+                line.characterId == FastCastScanner.ID_NARRATOR -> NARRATOR
+                line.characterName.startsWith("Other ") && line.characterName.endsWith(")") -> line.characterName.substringAfter('(').dropLast(1)
+                else -> line.characterName
+            }
+        }
+        val givenGender: VoiceGender = when (lines.firstOrNull()?.characterId) {
+            FastCastScanner.ID_OTHER_MALE -> if (lines.first().characterName.startsWith("Other male")) VoiceGender.MALE else VoiceGender.NEUTRAL
+            FastCastScanner.ID_OTHER_FEMALE -> VoiceGender.FEMALE
+            else -> VoiceGender.NEUTRAL
+        }
+    }
+
+    /**
+     * Whether [name] is being called to inside [quotation] ("No, Anna." / "Anna, come here"): then
+     * Anna is being spoken to and is not the one speaking.
+     */
+    internal fun calledByName(quotation: String, forms: List<String>): Boolean {
+        for (form in forms) {
+            if (form.length < 2) continue
+            for (m in Regex("""(?<![\p{L}])${Regex.escape(form)}(?![\p{L}])""").findAll(quotation)) {
+                var a = m.range.first - 1
+                while (a >= 0 && quotation[a] == ' ') a--
+                var b = m.range.last + 1
+                while (b < quotation.length && quotation[b] == ' ') b++
+                val before = a < 0 || quotation[a] in ",;!?—–-…"
+                val after = b >= quotation.length || quotation[b] in ",;!?.—–-…"
+                // a lone "Anna." or one at the very start needs the comma or the call mark, or it is the subject of a sentence
+                if (before && after && !(a < 0 && b < quotation.length && quotation[b] == '.')) return true
+            }
+        }
+        return false
+    }
     private class Para(val pieces: List<Piece>) {
         val chars: Int get() = pieces.sumOf { it.text.length + 1 }
         val utterances: Int get() = pieces.count { it.isDialogue }
@@ -296,9 +340,13 @@ object PcDirector {
         var asked = 0
         var answered = 0
 
+        val finder = NameFinder(cast.filter { it.rankOrder in 1..FastCastScanner.MAX_TOP_NAMED })
+        fun given(piece: Piece): String? = if (takeGiven) piece.given else null
+
         fun render(para: Para, numberOf: ((Piece) -> Int)?): String = para.pieces.joinToString(" ") { piece ->
             when {
                 !piece.isDialogue -> piece.text
+                numberOf != null && given(piece) != null -> "(${given(piece)}:) “${piece.text}”"
                 numberOf != null -> "[[${numberOf(piece)}]] “${piece.text}”"
                 else -> {
                     val who = said[piece.lines.first().lineOrder].orEmpty()
@@ -316,23 +364,31 @@ object PcDirector {
             var count = 0
             while (end < paras.size) {
                 val p = paras[end]
-                if (end > start && (chars + p.chars > MAX_PASSAGE_CHARS || count + p.utterances > MAX_UTTERANCES)) break
+                val asking = p.pieces.count { it.isDialogue && given(it) == null }
+                if (end > start && (chars + p.chars > MAX_PASSAGE_CHARS || count + asking > MAX_UTTERANCES)) break
                 chars += p.chars
-                count += p.utterances
+                count += asking
                 end++
             }
             val chunk = paras.subList(start, end)
+            // what the fast scan is sure of stands as it is, and tells the director who is in the scene
+            for (p in chunk) for (piece in p.pieces) {
+                val name = given(piece) ?: continue
+                said[piece.lines.first().lineOrder] = name
+                val gender = finder.find(name)?.gender?.takeIf { it != VoiceGender.NEUTRAL } ?: piece.givenGender
+                for (line in piece.lines) labels.add(DirectorLabel(line.lineOrder, textKey(line.text), name, gender))
+            }
             if (count > 0) {
                 val numbers = HashMap<Piece, Int>()
                 val utterances = ArrayList<Utterance>()
-                for (p in chunk) for (piece in p.pieces) if (piece.isDialogue) {
+                for (p in chunk) for (piece in p.pieces) if (piece.isDialogue && given(piece) == null) {
                     numbers[piece] = utterances.size + 1
                     utterances.add(Utterance(utterances.size + 1, piece.lines))
                 }
                 // narration at the very start with no speech near it tells the model nothing: drop it
                 val firstWithSpeech = chunk.indexOfFirst { it.utterances > 0 }
                 val shown = chunk.subList((firstWithSpeech - 2).coerceAtLeast(0), chunk.size)
-                val passage = shown.joinToString("\n") { render(it) { piece -> numbers.getValue(piece) } }
+                val passage = shown.joinToString("\n") { render(it) { piece -> numbers[piece] ?: 0 } }
 
                 val earlier = StringBuilder()
                 var back = start + (firstWithSpeech - 2).coerceAtLeast(0) - 1
@@ -345,8 +401,14 @@ object PcDirector {
                 asked += utterances.size
                 val answers = parseAnswer(ask(request), utterances.size)
                 for (u in utterances) {
-                    val (name, gender) = answers[u.number] ?: continue
+                    var (name, gender) = answers[u.number] ?: continue
                     answered++
+                    // someone called by name inside the words is being spoken to: an answer that names
+                    // them as the speaker is dropped, and the fast scan's guess stands
+                    if (name.isNotEmpty() && name != NARRATOR) {
+                        val forms = finder.find(name)?.let { finder.formsOf(it) } ?: listOf(name, name.replace(THE, ""))
+                        if (calledByName(u.text, forms)) name = ""
+                    }
                     if (name.isNotEmpty()) said[u.lines.first().lineOrder] = name
                     for (line in u.lines) labels.add(DirectorLabel(line.lineOrder, textKey(line.text), name, gender))
                 }
@@ -376,11 +438,16 @@ object PcDirector {
 
         fun find(name: String): CharacterProfile? {
             byForm[key(name)]?.let { return it }
-            val normal = FastCastScanner.normalizeName(name) ?: return null
+            val normal = FastCastScanner.normalizeName(name.trim().replace(THE, "")) ?: return null
             return byForm[key(normal)]
         }
 
-        private fun key(name: String): String = name.trim().lowercase().replace(Regex("""\s+"""), " ").replace(".", "")
+        /** Every way [who] is written, for finding them inside a quotation. */
+        fun formsOf(who: CharacterProfile): List<String> =
+            (listOf(who.canonicalName) + who.aliases + FastCastScanner.aliasesFor(who.canonicalName)).distinct()
+
+        // "the Dean" and "Dean" are one person
+        private fun key(name: String): String = name.trim().lowercase().replace(Regex("""\s+"""), " ").replace(".", "").removePrefix("the ")
     }
 
     /**
@@ -408,7 +475,8 @@ object PcDirector {
                 who != null && who.id in active -> line.copy(characterId = who.id, characterName = who.canonicalName)
                 gender == VoiceGender.FEMALE -> line.copy(characterId = FastCastScanner.ID_OTHER_FEMALE, characterName = "Other female ($shownName)")
                 gender == VoiceGender.MALE -> line.copy(characterId = FastCastScanner.ID_OTHER_MALE, characterName = "Other male ($shownName)")
-                else -> line.copy(characterId = FastCastScanner.ID_NARRATOR, characterName = narratorName)
+                // named as a speaker, so not the narrator; with nothing known of them, a shared voice
+                else -> line.copy(characterId = FastCastScanner.ID_OTHER_MALE, characterName = "Other ($shownName)")
             }
         }
     }
@@ -449,7 +517,8 @@ object PcDirector {
                     counts[key] = (counts[key] ?: 0) + 1
                     spread.getOrPut(key) { HashSet() }.add(chapterIndex)
                 } else {
-                    val name = label.speaker.trim()
+                    // "the Dean" is a name of its own kind; "the old man" is not
+                    val name = label.speaker.trim().replace(THE, "")
                     if (name.isEmpty() || !name.first().isUpperCase() || NOT_A_NAME.containsMatchIn(name) || name.length > 40) continue
                     key = "new:" + name.lowercase()
                     val u = unlisted.getOrPut(key) { Unlisted(name) }

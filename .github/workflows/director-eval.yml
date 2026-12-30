@@ -1,0 +1,112 @@
+name: Measure the director on novels
+
+# English fork: has the PC director's language model say who speaks in samples of whole novels in
+# which people have marked every speaker, and reports how often it is right, next to the fast scan.
+# It takes a quarter of an hour on four machines, so it runs only when asked: from the Actions page,
+# or by a commit whose message contains [eval].
+#
+# The novels are the Project Dialogism Novel Corpus (Vishnubhotla, Hammond and Hirst, 2022; CC BY 4.0),
+# fetched at one fixed commit. They are read here and nowhere else; none of their text is printed.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ english ]
+    paths:
+      - '.github/workflows/director-eval.yml'
+      - 'core-cast-analyzer/src/**'
+
+permissions:
+  contents: read
+
+env:
+  LLAMA_TAG: b13721
+  LLAMA_COMMIT: 9835ebd03ce75497e8c6ab04397d1ef4a5c47ebe
+
+jobs:
+  measure:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[eval]')
+    name: ${{ matrix.given == '1' && 'sure lines given' || 'every line asked' }}, ${{ matrix.set }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        given: [ '1', '0' ]
+        set: [ worked-on, held-out ]
+        include:
+          - set: worked-on
+            novels: OliverTwist,TheInvisibleMan,AnneOfGreenGables
+          - set: held-out
+            novels: TheMysteriousAffairAtStyles,WinnieThePooh,ThePictureOfDorianGray,Emma
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look for the director's server built by the companion workflow from the same commit
+        id: llama
+        uses: actions/cache/restore@v4
+        with:
+          path: llama-out
+          key: director-server-linux-x64-${{ env.LLAMA_COMMIT }}-vulkan-1
+
+      - name: Build the director's server for the processor (only when no built copy was found)
+        if: steps.llama.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp llama-src
+          got="$(git -C llama-src rev-parse HEAD)"
+          [ "$got" = "$LLAMA_COMMIT" ] || { echo "llama.cpp $LLAMA_TAG is at $got, expected $LLAMA_COMMIT"; exit 1; }
+          cmake -S llama-src -B llama-build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF
+          cmake --build llama-build -j "$(nproc)" --target llama-server
+          mkdir -p llama-out
+          cp -a llama-build/bin/llama-server llama-build/bin/*.so* llama-out/ 2>/dev/null || cp -a llama-build/bin/llama-server llama-out/
+
+      - name: Fetch the director's model and start it
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libvulkan1 jq
+          curl -fL --retry 3 -sS -o model.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
+          ls -la model.gguf
+          chmod +x llama-out/llama-server
+          # the same settings the companion starts it with, on the processor
+          LD_LIBRARY_PATH="$PWD/llama-out" nohup llama-out/llama-server -m model.gguf --host 127.0.0.1 --port 8765 \
+            -c 8192 -np 1 --reasoning off --alias director --device none > director.log 2>&1 &
+          for i in $(seq 1 120); do
+            if curl -sf http://127.0.0.1:8765/health > /dev/null; then break; fi
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8765/health || { tail -50 director.log; exit 1; }
+          curl -sf http://127.0.0.1:8765/v1/models | jq -c '[.data[].id]'
+
+      - name: Fetch the novels
+        run: |
+          git clone --quiet https://github.com/Priya22/project-dialogism-novel-corpus "$RUNNER_TEMP/novels"
+          git -C "$RUNNER_TEMP/novels" checkout --quiet e507a27b89a85c1e9710a897ad0b3f5a9ad73dc4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Have the director say who speaks
+        run: |
+          chmod +x gradlew
+          export VOICEREAD_NOVEL_CORPUS="$RUNNER_TEMP/novels/data"
+          export VOICEREAD_NOVEL_SAMPLE="${{ matrix.novels }}"
+          export VOICEREAD_COMPANION_ADDRESS=127.0.0.1:8765
+          export VOICEREAD_DIRECTOR_GIVEN="${{ matrix.given }}"
+          ./gradlew -p windows :core-cast-analyzer:test --tests '*NovelCorpusTest*' --no-daemon --info | grep -E "novels, |tests completed|FAILED|BUILD|AssertionError|Exception" || true
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          ran = bad = 0
+          for f in glob.glob('core-cast-analyzer/build/test-results/test/*NovelCorpusTest*.xml'):
+              r = ET.parse(f).getroot()
+              ran += int(r.get('tests')); bad += int(r.get('failures')) + int(r.get('errors'))
+          print(f"novel tests: {ran} run, {bad} failed")
+          sys.exit(1 if ran < 2 or bad else 0)
+          PY
+
+      - name: The director's own log, if something went wrong
+        if: failure()
+        run: tail -60 director.log || true
