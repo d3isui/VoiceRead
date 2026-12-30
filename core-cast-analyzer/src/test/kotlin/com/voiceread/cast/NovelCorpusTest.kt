@@ -9,6 +9,9 @@ import org.junit.Test
  * [NovelCorpus]). The novels are fetched when the tests are run and are not part of this project;
  * without them (VOICEREAD_NOVEL_CORPUS not set) these tests do nothing.
  *
+ * Run in the "Build PC companion" workflow (the fast scan, on everything) and in "Measure the
+ * director on novels" (the real director, on samples).
+ *
  * "Right" means the right person by name. Minor characters still share the two "other" voices, and
  * what the teller of a story says aloud counts as right in the narrator's voice.
  */
