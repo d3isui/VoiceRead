@@ -19,6 +19,13 @@ object NovelCorpus {
     class Novel(
         val name: String, val chapters: List<List<Para>>, val quotes: List<Quote>, val people: Map<String, Person>, val narrator: String?
     ) {
+        /** The marked quotations of one chapter. */
+        fun quotesIn(i: Int): List<Quote> {
+            val from = chapters[i].first().start
+            val to = chapters[i].last().let { it.start + it.text.length }
+            return quotes.filter { it.start in from until to }
+        }
+
         fun chapterText(i: Int): String = chapters[i].joinToString("\n") { it.text }
         fun paragraphs(i: Int): List<String> = chapters[i].map { it.text }
     }
@@ -139,9 +146,12 @@ object NovelCorpus {
         return words.isNotEmpty() && within(person) && novel.people.values.count { within(it) } == 1
     }
 
-    /** Pairs the marked quotations of one chapter with the lines the app made of it. */
-    fun hear(novel: Novel, chapter: Int, script: List<ScriptLine>): List<Heard> {
-        val paras = novel.chapters[chapter]
+    /**
+     * Pairs the marked quotations of one chapter with the lines the app made of it. With
+     * [paragraphs], only the chapter's first so many paragraphs were given to the app.
+     */
+    fun hear(novel: Novel, chapter: Int, script: List<ScriptLine>, paragraphs: Int = Int.MAX_VALUE): List<Heard> {
+        val paras = novel.chapters[chapter].take(paragraphs)
         val byPara = script.filter { it.isDialogue }.groupBy { it.paragraphIndex }
         val out = ArrayList<Heard>()
         for ((pIdx, p) in paras.withIndex()) {

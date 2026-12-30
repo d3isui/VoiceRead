@@ -36,7 +36,7 @@ jobs:
         set: [ worked-on, held-out ]
         include:
           - set: worked-on
-            novels: OliverTwist,TheInvisibleMan,AnneOfGreenGables
+            novels: OliverTwist,TheInvisibleMan,AnneOfGreenGables,PrideAndPrejudice
           - set: held-out
             novels: TheMysteriousAffairAtStyles,WinnieThePooh,ThePictureOfDorianGray,Emma
     steps:
