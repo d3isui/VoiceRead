@@ -41,7 +41,10 @@ jobs:
         run: |
           chmod +x gradlew
           # English fork: the unit tests (the app's draw every screen in every theme) run first and stop the build if one fails
-          ./gradlew :core-book-engine:test :core-cast-analyzer:test :app:testReleaseUnitTest :app:assembleRelease --no-daemon
+          # The library server sometimes answers "too many requests" for a moment; one more try
+          # after a pause gets past that, and a real failure fails again just the same.
+          build() { ./gradlew :core-book-engine:test :core-cast-analyzer:test :app:testReleaseUnitTest :app:assembleRelease --no-daemon; }
+          build || { echo "First try failed; waiting two minutes and trying once more."; sleep 120; build; }
 
       # English fork: the APK must carry both native libraries (speech engine, audio compression)
       - name: Check the tests ran and the native libraries are in the APK

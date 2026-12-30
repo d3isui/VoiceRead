@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libvulkan1 jq
-          curl -fL --retry 3 -sS -o model.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
+          curl -fL --retry 5 --retry-all-errors --retry-delay 20 -sS -o model.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
           ls -la model.gguf
           chmod +x llama-out/llama-server
           # the same settings the companion starts it with, on the processor
