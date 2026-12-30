@@ -16,17 +16,6 @@ class PcDirectorTest {
     private fun scriptOf(scene: DirectorScenes.Scene, cast: List<CharacterProfile>): List<ScriptLine> =
         FastCastScanner.parseChapterScript(scene.paragraphs, cast, FastCastScanner.MAX_TOP_NAMED)
 
-    // these tests are about asking: every quotation is asked, none taken as given from the fast scan
-    @org.junit.Before
-    fun askEverything() {
-        PcDirector.takeGiven = false
-    }
-
-    @org.junit.After
-    fun asUsual() {
-        PcDirector.takeGiven = true
-    }
-
     /** A model that always knows: answers each numbered quotation with the scene's true speaker. */
     private fun oracle(
         truth: List<String>,

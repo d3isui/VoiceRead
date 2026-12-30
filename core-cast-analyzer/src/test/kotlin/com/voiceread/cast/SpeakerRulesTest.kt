@@ -141,8 +141,14 @@ The board by the gate said “Closed until spring” in letters a foot high.
 “It was open when I came,” Wilf said.
 """
 
+    @org.junit.After
+    fun asUsual() {
+        PcDirector.takeGiven = false
+    }
+
     @Test
-    fun `the director is not asked about lines the fast scan is sure of`() {
+    fun `asked to, the director leaves alone the lines the fast scan is sure of`() {
+        PcDirector.takeGiven = true
         val people = cast(kitchen)
         val lines = script(kitchen, people)
         val seen = ArrayList<PcDirector.Request>()
@@ -169,6 +175,20 @@ The board by the gate said “Closed until spring” in letters a foot high.
         assertEquals("", byText["Well, somebody did, Wilf."])
         val directed = PcDirector.apply(lines, direction.labels, people, FastCastScanner.MAX_TOP_NAMED)
         assertEquals(who(lines, "somebody did"), who(directed, "somebody did"))
+    }
+
+    @Test
+    fun `as it comes, the director is asked about every line, and an answer naming the person spoken to is dropped`() {
+        val people = cast(kitchen)
+        val lines = script(kitchen, people)
+        val direction = PcDirector.directChapter(lines, people) { request ->
+            val items = request.utterances.joinToString(",") { """{"n":${it.number},"name":"Wilf"}""" }
+            """{"people":[{"name":"Wilf","gender":"m"}],"speakers":[$items]}"""
+        }
+        assertEquals(5, direction.asked)
+        val byText = direction.labels.associate { l -> lines.first { it.lineOrder == l.lineOrder }.text to l.speaker }
+        assertEquals("Wilf", byText["Who left the gate open?"])
+        assertEquals("", byText["Well, somebody did, Wilf."])
     }
 
     @Test

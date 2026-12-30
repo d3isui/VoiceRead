@@ -186,9 +186,12 @@ Things to know:
   is asked about those lines like any others.
 - Once the director has read a whole book, the line counts on the Characters screen are its
   counts, not the phone's first guess.
-- A line with "said Anna" right beside it is taken as Anna's without asking the director; it is
-  asked about the lines that need reading the scene. Someone the book calls by what they are
-  ("said the Dean") is a character like any other.
+- Someone the book calls by what they are ("said the Dean") is a character like any other, and
+  a person called by name inside the words ("No, Anna.") is taken as spoken to, not speaking.
+- How often it is right has been measured on samples of eight older novels in which people have
+  marked every speaker: 94.5% of quotations on four novels the rules were written with and 85.6%
+  on four others, where the phone's fast scan alone got 73.9% and 62.8%. A book with long
+  exchanges and few "said" will do worse than one that names its speakers.
 - After an update that changes how speakers are worked out, have the director read the book
   again (**Read the book again**) to get the benefit. A book's list of characters is made when
   the book is added; the director adds the ones it finds missing.

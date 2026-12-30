@@ -50,9 +50,17 @@ object PcDirector {
     internal const val MAX_PASSAGE_CHARS = 5_000
     internal const val CONTEXT_CHARS = 1_200
 
-    /** How sure the fast scan must be of a line's speaker (a "said Anna" right beside it) for the director to take it as given. */
+    /** How sure the fast scan is of a line's speaker when a "said Anna" stands right beside it. */
     internal const val GIVEN = 0.99f
-    internal var takeGiven = true
+
+    /**
+     * Whether the director takes such lines as given and is asked only about the rest. Off: measured
+     * on samples of eight novels (NovelCorpusTest), asking about every line named the right speaker
+     * for 94.5% and 85.6% of quotations, against 86.1% and 81.0% with the sure lines given. On those
+     * lines the director was right more often than the scan. Being asked half as much is quicker,
+     * and that is all it has for it.
+     */
+    internal var takeGiven = false
     private const val MAX_NAME_CHARS = 60
 
     /** One stretch of speech: the dialogue lines of a single quotation. */

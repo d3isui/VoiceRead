@@ -56,7 +56,7 @@ class NovelCorpusTest {
         val address = System.getenv("VOICEREAD_COMPANION_ADDRESS") ?: return
         val client = CompanionClient(address, System.getenv("VOICEREAD_COMPANION_CODE").orEmpty())
         assertTrue("the director is there", client.canDirect())
-        val given = System.getenv("VOICEREAD_DIRECTOR_GIVEN") != "0"
+        val given = System.getenv("VOICEREAD_DIRECTOR_GIVEN") == "1"
         PcDirector.takeGiven = given
         try {
             val fast = Tally()
@@ -110,7 +110,7 @@ class NovelCorpusTest {
             }
             assertTrue("something was measured", directed.total > 0)
         } finally {
-            PcDirector.takeGiven = true
+            PcDirector.takeGiven = false
         }
     }
 
