@@ -1306,6 +1306,17 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // English fork: the player goes on to the next chapter by itself (and changes chapter for
+        // the buttons on headphones); the page follows it
+        LaunchedEffect(playbackState.bookId, playbackState.chapterIndex, playbackState.isPlaying) {
+            if (playbackState.bookId == bookId && playbackState.isPlaying && currentChapterIdx >= 0 &&
+                playbackState.chapterIndex != currentChapterIdx
+            ) {
+                leftAt = null
+                currentChapterIdx = playbackState.chapterIndex
+            }
+        }
+
         val activeChapterIdx = currentChapterIdx.coerceAtLeast(0)
 
         LaunchedEffect(book?.id, book?.castTopX, activeChapterIdx, scriptReloadToken, characters.size) {
@@ -1365,15 +1376,7 @@ class MainActivity : ComponentActivity() {
                     scriptLines = lines,
                     startFromOrder = startOrder,
                     characters = characters,
-                    voices = voices,
-                    onChapterFinished = {
-                        val nextIdx = chIdx + 1
-                        if (nextIdx < chapters.size) {
-                            leftAt = null
-                            currentChapterIdx = nextIdx
-                            launchPlaybackForChapter(targetBook, nextIdx, 0)
-                        }
-                    }
+                    voices = voices
                 )
             }
         }
@@ -1439,6 +1442,7 @@ class MainActivity : ComponentActivity() {
             onOpenBook = { nextBookId -> subRouteState.value = SubRoute.Reader(nextBookId) },
             linesChapterIndex = linesChapterIdx,
             openAtLine = leftAt?.takeIf { it.first == activeChapterIdx }?.second ?: -1,
+            onSetSleepTimer = { minutes -> appInstance.playbackController.setSleepTimer(minutes) },
             onReadTo = { lineOrder ->
                 scope.launch { appInstance.repository.updateProgress(currentBook.id, activeChapterIdx, lineOrder) }
             },

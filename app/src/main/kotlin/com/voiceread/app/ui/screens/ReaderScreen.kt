@@ -150,7 +150,9 @@ fun ReaderScreen(
     // the reader scrolls to another line by hand.
     linesChapterIndex: Int = currentChapterIndex,
     openAtLine: Int = -1,
-    onReadTo: (lineOrder: Int) -> Unit = {}
+    onReadTo: (lineOrder: Int) -> Unit = {},
+    // English fork: sleep timer. Minutes, 0 for off, TtsPlaybackController.SLEEP_AT_CHAPTER_END for the end of the chapter.
+    onSetSleepTimer: (minutes: Int) -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
     val style = themeStyle
@@ -775,6 +777,48 @@ fun ReaderScreen(
                                 fontSize = 12.5.sp,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                 textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
+                // English fork: sleep timer
+                Text(
+                    text = when {
+                        playback.sleepAtChapterEnd -> "Sleep timer · stops at the end of this chapter"
+                        playback.sleepMinutesLeft > 0 -> "Sleep timer · stops in ${playback.sleepMinutesLeft} min"
+                        else -> "Sleep timer"
+                    },
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    val sleepChoices = listOf(
+                        0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "1 hour",
+                        TtsPlaybackController.SLEEP_AT_CHAPTER_END to "Chapter"
+                    )
+                    // while it counts down, the shortest choice that still covers the time left is the lit one
+                    val lit = when {
+                        playback.sleepAtChapterEnd -> TtsPlaybackController.SLEEP_AT_CHAPTER_END
+                        playback.sleepMinutesLeft <= 0 -> 0
+                        else -> sleepChoices.map { it.first }.filter { it >= playback.sleepMinutesLeft }.minOrNull() ?: 60
+                    }
+                    sleepChoices.forEach { (minutes, label) ->
+                        val sel = minutes == lit
+                        Surface(
+                            shape = themeShape(14.dp),
+                            color = if (sel) colors.accent else colors.surfaceElevated,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onSetSleepTimer(minutes) }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (sel) colors.onAccent else colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
                                 modifier = Modifier.padding(vertical = 9.dp)
                             )
                         }

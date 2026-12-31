@@ -1,5 +1,6 @@
 package com.voiceread.app
 
+import kotlinx.coroutines.flow.first
 import android.app.Application
 import com.voiceread.app.data.AppDatabase
 import com.voiceread.app.data.VoiceReadRepository
@@ -37,7 +38,21 @@ class VoiceReadApp : Application() {
             modelManager = modelManager,
             audioCache = audioCache,
             onLatentsExtracted = { vid, spk, codes -> repository.updateVoiceLatents(vid, spk, codes) },
-            onProgressUpdated = { bid, ch, line -> repository.updateProgress(bid, ch, line) }
+            onProgressUpdated = { bid, ch, line -> repository.updateProgress(bid, ch, line) },
+            // English fork: the player fetches the next chapter itself, whichever screen is open
+            loadChapter = { bid, idx ->
+                val book = repository.observeBook(bid).first()
+                val chapters = repository.getChapters(bid)
+                if (book == null || idx !in chapters.indices) null else {
+                    com.voiceread.app.service.TtsPlaybackController.ChapterToPlay(
+                        bookTitle = book.title,
+                        chapterTitle = chapters[idx].title,
+                        lines = repository.loadChapterScript(book, idx),
+                        characters = repository.observeCharacters(bid).first(),
+                        voices = repository.voicesFlow.first()
+                    )
+                }
+            }
         )
     }
 }

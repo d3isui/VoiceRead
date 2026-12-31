@@ -100,6 +100,15 @@ class PlaybackStatusBarService : Service() {
                 override fun onStop() {
                     appInstance.playbackController.stopPlaybackOnly()
                 }
+
+                // English fork: next and previous on headphones, in the car and on the lock screen change chapter
+                override fun onSkipToNext() {
+                    appInstance.playbackController.skipChapter(1)
+                }
+
+                override fun onSkipToPrevious() {
+                    appInstance.playbackController.skipChapter(-1)
+                }
             })
             isActive = true
         }
@@ -135,6 +144,8 @@ class PlaybackStatusBarService : Service() {
                 PlaybackState.ACTION_PLAY or
                     PlaybackState.ACTION_PAUSE or
                     PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
                     PlaybackState.ACTION_STOP
             )
             .setState(

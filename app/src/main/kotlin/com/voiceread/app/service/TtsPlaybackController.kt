@@ -66,6 +66,9 @@ data class PlaybackUiState(
     val customVoiceMode: Int = -1,
     val activeSampleRate: Int = 24000,
     val statusHint: String = "",
+    // English fork: sleep timer. Minutes left (0: off), or stop when the chapter ends.
+    val sleepMinutesLeft: Int = 0,
+    val sleepAtChapterEnd: Boolean = false,
     val ttsProcessAlive: Boolean = false,
     val isPrecaching: Boolean = false,
     val precacheBookId: String? = null,
@@ -108,8 +111,23 @@ class TtsPlaybackController(
     private val modelManager: ModelDownloadManager,
     val audioCache: ChapterAudioCacheManager,
     private val onLatentsExtracted: suspend (voiceId: String, spkPath: String, codesPath: String) -> Unit,
-    private val onProgressUpdated: suspend (bookId: String, chapterIdx: Int, lineOrder: Int) -> Unit
+    private val onProgressUpdated: suspend (bookId: String, chapterIdx: Int, lineOrder: Int) -> Unit,
+    /**
+     * English fork: fetches a chapter of a book for reading aloud, or null when the book has no
+     * such chapter. With this the player goes on to the next chapter by itself; it used to be the
+     * reader's screen that did so, and a book stopped at the end of the chapter when that screen
+     * was not open.
+     */
+    private val loadChapter: suspend (bookId: String, chapterIndex: Int) -> ChapterToPlay? = { _, _ -> null }
 ) {
+    class ChapterToPlay(
+        val bookTitle: String,
+        val chapterTitle: String,
+        val lines: List<ScriptLine>,
+        val characters: List<BookCharacterEntity>,
+        val voices: List<VoiceProfileEntity>
+    )
+
     companion object {
         private const val TAG = "VoiceReadPlayback"
         private const val PREFS_NAME = "voiceread_playback_prefs"
@@ -130,6 +148,7 @@ class TtsPlaybackController(
         private const val KEEP_FED_POLL_MS = 10L
         private const val KEEP_FED_PIECE_MS = 20
         private const val KEEP_FED_AHEAD_MS = 60
+        const val SLEEP_AT_CHAPTER_END = -1
         private const val START_AFTER_MS = 50
         private const val NOT_STARTING_MS = 300L
 
@@ -200,6 +219,17 @@ class TtsPlaybackController(
     @Volatile private var daemon: ITtsDaemon? = null
     @Volatile private var fgsActive: Boolean = false
     @Volatile private var lastSession: PlaybackSession? = null
+
+    // English fork: the sound is asked for while reading, and reading stops when it is taken or
+    // the headphones come out
+    private val focus = PlaybackFocus(
+        context = context,
+        isReading = { _state.value.isPlaying },
+        stopForNow = { stopPlaybackInternal(stopFgs = true) },
+        goOn = { resumeLastPlayback() },
+        stopAsListener = { stopPlaybackOnly() }
+    )
+    private var sleepJob: Job? = null
     private var bindDeferred: CompletableDeferred<ITtsDaemon?>? = null
     private var playbackJob: Job? = null
     private var precacheJob: Job? = null
@@ -562,6 +592,16 @@ class TtsPlaybackController(
             return
         }
 
+        // English fork: during a phone call Android gives the sound to nobody, and reading aloud waits
+        if (!focus.acquire()) {
+            stopPlaybackFgs()
+            _state.value = _state.value.copy(
+                isPlaying = false,
+                statusHint = "Something else has the sound (a call?). Try again when it is over."
+            )
+            return
+        }
+
         lastSession = PlaybackSession(
             bookId = bookId,
             bookTitle = bookTitle,
@@ -583,6 +623,8 @@ class TtsPlaybackController(
                 bookTitle = bookTitle,
                 chapterIndex = chapterIndex,
                 chapterTitle = chapterTitle,
+                // English fork: the line last heard belongs to the chapter it was heard in
+                currentLineOrder = _state.value.let { if (it.bookId == bookId && it.chapterIndex == chapterIndex) it.currentLineOrder else -1 },
                 statusHint = if (firstCached) "Playing from cache…" else "Starting the speech engine…"
             )
 
@@ -1047,8 +1089,10 @@ class TtsPlaybackController(
                         statusHint = "Chapter finished"
                     )
                     onChapterFinished()
+                    scope.launch { goOnToNextChapter(bookId, chapterIndex) }
                 } else {
                     _state.value = _state.value.copy(isPlaying = false, isSynthesizing = false)
+                    focus.release()
                 }
             }
         }
@@ -1655,7 +1699,66 @@ class TtsPlaybackController(
     }
 
     fun stopPlaybackOnly() {
+        focus.release()
         stopPlaybackInternal(stopFgs = true)
+    }
+
+    /**
+     * English fork: stops reading after [minutes], or with [SLEEP_AT_CHAPTER_END] when the chapter
+     * being read ends; 0 turns the timer off.
+     */
+    fun setSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        sleepJob = null
+        _state.update { it.copy(sleepMinutesLeft = minutes.coerceAtLeast(0), sleepAtChapterEnd = minutes == SLEEP_AT_CHAPTER_END) }
+        if (minutes <= 0) return
+        sleepJob = scope.launch {
+            val until = android.os.SystemClock.elapsedRealtime() + minutes * 60_000L
+            while (true) {
+                val left = until - android.os.SystemClock.elapsedRealtime()
+                if (left <= 0) break
+                _state.update { it.copy(sleepMinutesLeft = ((left + 59_999L) / 60_000L).toInt()) }
+                delay(minOf(left, 15_000L))
+            }
+            sleepJob = null
+            stopPlaybackOnly()
+            _state.update { it.copy(sleepMinutesLeft = 0, statusHint = "Sleep timer: reading stopped") }
+        }
+    }
+
+    /** English fork: the next or the previous chapter of the book being read, for the buttons on headphones and the lock screen. */
+    fun skipChapter(by: Int) {
+        val session = lastSession ?: return
+        scope.launch {
+            val target = session.chapterIndex + by
+            if (target < 0) return@launch
+            val chapter = runCatching { loadChapter(session.bookId, target) }.getOrNull() ?: return@launch
+            if (chapter.lines.isEmpty() || lastSession !== session) return@launch
+            startChapterPlayback(
+                session.bookId, chapter.bookTitle, target, chapter.chapterTitle, chapter.lines, 0, chapter.characters, chapter.voices
+            )
+        }
+    }
+
+    /** After a chapter has been read to its end: the next one that has anything in it, unless the sleep timer says stop. */
+    private suspend fun goOnToNextChapter(bookId: String, finished: Int) {
+        fun stillThere() = lastSession?.let { it.bookId == bookId && it.chapterIndex == finished } == true && !_state.value.isPlaying
+        if (_state.value.sleepAtChapterEnd) {
+            focus.release()
+            _state.update { it.copy(sleepAtChapterEnd = false, statusHint = "Sleep timer: stopped at the end of the chapter") }
+            return
+        }
+        for (next in finished + 1..finished + 8) {
+            val chapter = runCatching { loadChapter(bookId, next) }.getOrNull()
+            // the listener has started something else in the meantime
+            if (!stillThere()) return
+            if (chapter == null) break
+            if (chapter.lines.isEmpty()) continue
+            startChapterPlayback(bookId, chapter.bookTitle, next, chapter.chapterTitle, chapter.lines, 0, chapter.characters, chapter.voices)
+            return
+        }
+        focus.release()
+        _state.update { it.copy(statusHint = "The end of the book") }
     }
 
     private fun stopPlaybackInternal(stopFgs: Boolean) {

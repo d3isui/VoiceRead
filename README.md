@@ -8,6 +8,12 @@
 > - The character scanner understands English dialogue ("...," said Anna) instead of Chinese names.
 > - English chapter headings in TXT books and HTML entities in EPUBs are handled.
 > - Reading speed works with Qwen3-TTS, and model downloads no longer fall back to a China-only mirror.
+> - A book opens at the line it was left at, and reading aloud goes on to the next chapter
+>   whichever screen is open.
+> - Reading aloud stops for phone calls and other apps' sound, and when headphones come out. It
+>   goes on by itself after a call.
+> - Next and previous on headphones or the lock screen change chapter, and there is a sleep timer
+>   in the reader's settings.
 > - The app ID is `com.voiceread.app.en`, so it installs alongside the original.
 >
 > The rest of this README is the original project's and describes the Chinese app.
