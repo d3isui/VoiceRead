@@ -53,10 +53,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.voiceread.app.ui.ReadingPlace
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -137,7 +144,13 @@ fun ReaderScreen(
     onToggleBookCache: () -> Unit = {},
     onDeleteBookAudio: () -> Unit = {},
     // English fork: opens another book of the library (the next part of a series)
-    onOpenBook: (bookId: String) -> Unit = {}
+    onOpenBook: (bookId: String) -> Unit = {},
+    // English fork: the reader's place. Which chapter [scriptLines] belong to (they arrive a moment
+    // after the chapter changes), the line saved for this chapter (-1: none), and a call for when
+    // the reader scrolls to another line by hand.
+    linesChapterIndex: Int = currentChapterIndex,
+    openAtLine: Int = -1,
+    onReadTo: (lineOrder: Int) -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
     val style = themeStyle
@@ -159,9 +172,51 @@ fun ReaderScreen(
     val listState = rememberLazyListState()
     val isCurrentBookPlaying = playback.bookId == book.id && playback.chapterIndex == currentChapterIndex
 
+    // English fork: the reader's place in this chapter. It starts at the saved line, follows the
+    // line being read aloud, and moves when the reader scrolls by hand. Play begins there.
+    var placeOrder by remember(book.id, currentChapterIndex) { mutableIntStateOf(-1) }
+    var placed by remember(book.id, currentChapterIndex) { mutableStateOf(false) }
+    val linesNow by rememberUpdatedState(scriptLines)
+    val titleAboveNow by rememberUpdatedState(!theaterMode)
+    val playbackNow by rememberUpdatedState(playback)
+    val readingHereNow by rememberUpdatedState(isCurrentBookPlaying)
+
+    LaunchedEffect(book.id, currentChapterIndex, linesChapterIndex, scriptLines.isEmpty()) {
+        if (placed || scriptLines.isEmpty() || linesChapterIndex != currentChapterIndex) return@LaunchedEffect
+        val beingRead = isCurrentBookPlaying && playback.currentLineOrder >= 0
+        val line = ReadingPlace.lineToOpen(scriptLines.map { it.lineOrder }, if (beingRead) playback.currentLineOrder else openAtLine)
+        listState.scrollToItem(ReadingPlace.rowOf(line, titleAbove = !theaterMode))
+        placeOrder = scriptLines[line].lineOrder
+        placed = true
+    }
+
+    // The reader scrolls somewhere else: that is the place now, and it is saved. Not while this
+    // book is being read aloud (the voice's place is saved then), and not for the list's own move
+    // to the line being read.
+    LaunchedEffect(book.id, currentChapterIndex, placed) {
+        if (!placed) return@LaunchedEffect
+        snapshotFlow { if (listState.isScrollInProgress) -1 else listState.firstVisibleItemIndex }
+            .filter { it >= 0 }
+            .distinctUntilChanged()
+            .drop(1)
+            .collect { row ->
+                val lines = linesNow
+                val now = playbackNow
+                if (lines.isEmpty()) return@collect
+                if (readingHereNow && now.currentLineOrder >= 0) {
+                    val read = lines.indexOfFirst { it.lineOrder == now.currentLineOrder }
+                    if (now.isPlaying || row == ReadingPlace.rowWhileReading(read)) return@collect
+                }
+                val order = lines[ReadingPlace.lineAt(row, titleAboveNow, lines.size)].lineOrder
+                placeOrder = order
+                if (!(now.isPlaying && now.bookId == book.id)) onReadTo(order)
+            }
+    }
+
     // 朗读时平滑跟随当前句滚动
     LaunchedEffect(playback.currentLineOrder, isCurrentBookPlaying, theaterMode) {
         if (isCurrentBookPlaying && playback.currentLineOrder >= 0) {
+            placeOrder = playback.currentLineOrder
             val targetIdx = scriptLines.indexOfFirst { it.lineOrder == playback.currentLineOrder }
             if (targetIdx >= 0) {
                 listState.animateScrollToItem((targetIdx - 1).coerceAtLeast(0))
@@ -535,9 +590,12 @@ fun ReaderScreen(
                                     if (isCurrentBookPlaying && playback.isPlaying) {
                                         onTogglePlayPause()
                                     } else {
-                                        val startOrder = if (isCurrentBookPlaying && playback.currentLineOrder >= 0) {
-                                            playback.currentLineOrder
-                                        } else 0
+                                        // from the reader's place: the line last heard, or where they have scrolled to since
+                                        val startOrder = when {
+                                            placeOrder >= 0 -> placeOrder
+                                            isCurrentBookPlaying && playback.currentLineOrder >= 0 -> playback.currentLineOrder
+                                            else -> 0
+                                        }
                                         onPlayFromLine(startOrder)
                                     }
                                 },

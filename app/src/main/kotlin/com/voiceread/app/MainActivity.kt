@@ -1275,6 +1275,9 @@ class MainActivity : ComponentActivity() {
         var chapters by remember(bookId) { mutableStateOf<List<BookChapterEntity>>(emptyList()) }
         var currentChapterIdx by remember(bookId) { mutableIntStateOf(-1) }
         var scriptLines by remember(bookId) { mutableStateOf<List<ScriptLine>>(emptyList()) }
+        // English fork: the chapter [scriptLines] belong to, and the place (chapter, line) the book was left at
+        var linesChapterIdx by remember(bookId) { mutableIntStateOf(-1) }
+        var leftAt by remember(bookId) { mutableStateOf<Pair<Int, Int>?>(null) }
         var scriptReloadToken by remember { mutableIntStateOf(0) }
         var chapterCachedCount by remember(bookId) { mutableIntStateOf(0) }
         // English fork: how much audio is saved for this book (whole-book caching)
@@ -1299,6 +1302,7 @@ class MainActivity : ComponentActivity() {
             val b = book
             if (b != null && currentChapterIdx < 0) {
                 currentChapterIdx = b.lastChapterIndex.coerceIn(0, (b.totalChapters - 1).coerceAtLeast(0))
+                if (currentChapterIdx == b.lastChapterIndex) leftAt = currentChapterIdx to b.lastLineOrder
             }
         }
 
@@ -1306,7 +1310,9 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(book?.id, book?.castTopX, activeChapterIdx, scriptReloadToken, characters.size) {
             val b = book ?: return@LaunchedEffect
-            scriptLines = appInstance.repository.loadChapterScript(b, activeChapterIdx)
+            val loaded = appInstance.repository.loadChapterScript(b, activeChapterIdx)
+            scriptLines = loaded
+            linesChapterIdx = activeChapterIdx
         }
 
         LaunchedEffect(
@@ -1363,6 +1369,7 @@ class MainActivity : ComponentActivity() {
                     onChapterFinished = {
                         val nextIdx = chIdx + 1
                         if (nextIdx < chapters.size) {
+                            leftAt = null
                             currentChapterIdx = nextIdx
                             launchPlaybackForChapter(targetBook, nextIdx, 0)
                         }
@@ -1390,6 +1397,7 @@ class MainActivity : ComponentActivity() {
             downloadedEngines = downloadedEngines,
             onBack = onBack,
             onSelectChapter = { idx ->
+                leftAt = null
                 currentChapterIdx = idx
                 scope.launch { appInstance.repository.updateProgress(currentBook.id, idx, 0) }
                 if (playbackState.isPlaying && playbackState.bookId == currentBook.id) {
@@ -1404,7 +1412,10 @@ class MainActivity : ComponentActivity() {
                 if (playbackState.isPlaying) {
                     appInstance.playbackController.stopPlaybackOnly()
                 } else {
-                    val resumeFrom = playbackState.currentLineOrder.takeIf { it >= 0 } ?: 0
+                    // the line last heard, if it was heard in this chapter of this book
+                    val heardHere = playbackState.bookId == currentBook.id && playbackState.chapterIndex == activeChapterIdx
+                    val resumeFrom = playbackState.currentLineOrder.takeIf { heardHere && it >= 0 }
+                        ?: leftAt?.takeIf { it.first == activeChapterIdx }?.second ?: 0
                     launchPlaybackForChapter(currentBook, activeChapterIdx, resumeFrom)
                 }
             },
@@ -1426,6 +1437,11 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onOpenBook = { nextBookId -> subRouteState.value = SubRoute.Reader(nextBookId) },
+            linesChapterIndex = linesChapterIdx,
+            openAtLine = leftAt?.takeIf { it.first == activeChapterIdx }?.second ?: -1,
+            onReadTo = { lineOrder ->
+                scope.launch { appInstance.repository.updateProgress(currentBook.id, activeChapterIdx, lineOrder) }
+            },
             bookAudioBytes = bookAudioBytes,
             onToggleBookCache = {
                 val cachingThisBook = playbackState.isPrecaching && playbackState.precacheWholeBook &&
