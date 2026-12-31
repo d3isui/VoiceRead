@@ -62,6 +62,22 @@ class CompanionClientLiveTest {
         }
         assertEquals(CompanionClient.STATUS_CANCELLED, stopped)
         assertTrue(client.isReachable())
+
+        // the expression setting reaches the PC: calm, natural and dramatic all read the sentence through
+        val lengths = listOf(0, 50, 100).associateWith { level ->
+            var n = 0L
+            val st = client.synthesize(
+                "The ferry was late again, and nobody was surprised.", name, "english", 200, 1.25f,
+                com.voiceread.book.Expression.temperature(level)
+            ) { pcm ->
+                n += pcm.size
+                true
+            }
+            assertEquals("expression $level", 0, st)
+            n
+        }
+        println("live expression: " + lengths.entries.joinToString { "${it.key} gives ${it.value / 24000.0} s" })
+        for ((level, n) in lengths) assertTrue("expression $level gave ${n / 24000.0} s", n in 24_000L..24_000L * 12)
     }
 
     /** "Describe a voice" end to end: the PC invents a voice, and that clip then works as a cloned voice. */

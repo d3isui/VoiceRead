@@ -49,6 +49,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -152,7 +154,9 @@ fun ReaderScreen(
     openAtLine: Int = -1,
     onReadTo: (lineOrder: Int) -> Unit = {},
     // English fork: sleep timer. Minutes, 0 for off, TtsPlaybackController.SLEEP_AT_CHAPTER_END for the end of the chapter.
-    onSetSleepTimer: (minutes: Int) -> Unit = {}
+    onSetSleepTimer: (minutes: Int) -> Unit = {},
+    // English fork: how much feeling the voices read with, 0 to 100 (com.voiceread.book.Expression)
+    onChangeExpression: (level: Int) -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
     val style = themeStyle
@@ -759,11 +763,31 @@ fun ReaderScreen(
                         }
                     }
                 }
-                Text("Reading speed", color = colors.textSecondary, fontSize = 12.sp)
+                // English fork: any speed by slider, the usual ones by a tap
+                val sliderColors = SliderDefaults.colors(
+                    thumbColor = colors.accent,
+                    activeTrackColor = colors.accent,
+                    inactiveTrackColor = colors.surfaceElevated,
+                    activeTickColor = Color.Transparent,
+                    inactiveTickColor = Color.Transparent
+                )
+                Text(
+                    "Reading speed · ${String.format(java.util.Locale.US, "%.2f", playback.playbackSpeed).trimEnd('0').trimEnd('.')}x",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = playback.playbackSpeed.coerceIn(TtsPlaybackController.MIN_SPEED, TtsPlaybackController.MAX_SPEED),
+                    onValueChange = { v -> onChangeSpeed(kotlin.math.round(v * 20f) / 20f) },
+                    valueRange = TtsPlaybackController.MIN_SPEED..TtsPlaybackController.MAX_SPEED,
+                    steps = 39,
+                    colors = sliderColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     TtsPlaybackController.SUPPORTED_SPEEDS.forEach { spd ->
                         val sel = kotlin.math.abs(playback.playbackSpeed - spd) < 0.03f
-                        val spdLabel = if (spd == 1.0f) "1.0x" else if (spd == 1.25f) "1.25x" else "${spd}x"
+                        val spdLabel = if (spd == 1.0f) "1.0x" else if (spd == 2.0f) "2.0x" else "${spd}x"
                         Surface(
                             shape = themeShape(14.dp),
                             color = if (sel) colors.accent else colors.surfaceElevated,
@@ -777,11 +801,36 @@ fun ReaderScreen(
                                 fontSize = 12.5.sp,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                 textAlign = TextAlign.Center,
+                                maxLines = 1,
                                 modifier = Modifier.padding(vertical = 9.dp)
                             )
                         }
                     }
                 }
+                // English fork: expression. The setting is sent when the finger lifts, because the
+                // line being read is made again at the new setting.
+                var expressionShown by remember(playback.expression) { mutableFloatStateOf(playback.expression.toFloat()) }
+                Text(
+                    "Expression · ${com.voiceread.book.Expression.label(expressionShown.toInt())}",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = expressionShown,
+                    onValueChange = { expressionShown = it },
+                    onValueChangeFinished = { onChangeExpression(com.voiceread.book.Expression.level(expressionShown.toInt())) },
+                    valueRange = 0f..100f,
+                    steps = 9,
+                    colors = sliderColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "Calmer and steadier to the left, livelier to the right; at the far right a voice can stumble. " +
+                        "It changes lines made from now on, by the Qwen engine on the phone or by the PC.",
+                    color = colors.textSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
                 // English fork: sleep timer
                 Text(
                     text = when {

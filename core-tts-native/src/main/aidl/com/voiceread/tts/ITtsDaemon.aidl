@@ -51,4 +51,6 @@ interface ITtsDaemon {
     String getLastError();
     String getEngineInfo();
     boolean ensureRemoteLoaded(String address, String pairingCode);
+    // English fork: how freely the voice is sampled (its temperature) for the lines made from now on
+    void setExpression(float temperature);
 }

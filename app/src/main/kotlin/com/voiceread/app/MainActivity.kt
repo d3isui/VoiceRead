@@ -1443,6 +1443,7 @@ class MainActivity : ComponentActivity() {
             linesChapterIndex = linesChapterIdx,
             openAtLine = leftAt?.takeIf { it.first == activeChapterIdx }?.second ?: -1,
             onSetSleepTimer = { minutes -> appInstance.playbackController.setSleepTimer(minutes) },
+            onChangeExpression = { level -> appInstance.playbackController.setExpression(level) },
             onReadTo = { lineOrder ->
                 scope.launch { appInstance.repository.updateProgress(currentBook.id, activeChapterIdx, lineOrder) }
             },

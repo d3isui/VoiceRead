@@ -121,7 +121,10 @@ class ChapterAudioCacheManager(
      * whether or not the PC companion switch is still on.
      */
     private fun pcTwin(key: LineAudioKey): LineAudioKey? =
-        if (key.tierTag in PHONE_QWEN_TIERS) key.copy(tierTag = PC_TIER, modelVersion = PC_MODEL_VERSION) else null
+        if (key.tierTag in PHONE_QWEN_TIERS) {
+            // made by the PC at the same expression setting, not at any
+            key.copy(tierTag = PC_TIER, modelVersion = PC_MODEL_VERSION + com.voiceread.book.Expression.tagIn(key.modelVersion))
+        } else null
 
     /** English fork: where the compressed form of a line lives: beside the WAV, same name, other ending. */
     private fun packedFileFor(wav: File): File = File(wav.parentFile, wav.name.removeSuffix(WAV_SUFFIX) + PACKED_SUFFIX)

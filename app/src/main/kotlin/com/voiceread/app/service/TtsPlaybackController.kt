@@ -19,6 +19,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.voiceread.app.data.BookCharacterEntity
 import com.voiceread.app.data.VoiceProfileEntity
+import com.voiceread.book.Expression
 import com.voiceread.book.SpeechCase
 import com.voiceread.book.SentenceSplitter
 import com.voiceread.cast.ScriptLine
@@ -67,6 +68,8 @@ data class PlaybackUiState(
     val activeSampleRate: Int = 24000,
     val statusHint: String = "",
     // English fork: sleep timer. Minutes left (0: off), or stop when the chapter ends.
+    // English fork: how much feeling the voices read with, 0 to 100 (see Expression)
+    val expression: Int = 50,
     val sleepMinutesLeft: Int = 0,
     val sleepAtChapterEnd: Boolean = false,
     val ttsProcessAlive: Boolean = false,
@@ -186,19 +189,24 @@ class TtsPlaybackController(
             else -> 0
         }
 
-        val SUPPORTED_SPEEDS = listOf(0.8f, 1.0f, 1.25f, 1.5f)
+        val SUPPORTED_SPEEDS = listOf(0.8f, 1.0f, 1.25f, 1.5f, 2.0f)
+        // English fork: any speed in between, by slider
+        const val MIN_SPEED = 0.5f
+        const val MAX_SPEED = 2.5f
+        private const val KEY_EXPRESSION = "expression_level"
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val initialSpeed = prefs.getFloat(KEY_SPEED, 1.0f).coerceIn(0.65f, 1.80f)
+    private val initialSpeed = prefs.getFloat(KEY_SPEED, 1.0f).coerceIn(MIN_SPEED, MAX_SPEED)
     private val initialDsp = DspPreset.fromId(prefs.getString(KEY_DSP_PRESET, DspPreset.WARM_GUARD.id))
     private val initialCustomVoiceMode = prefs.getInt(KEY_CUSTOM_VOICE_MODE, -1).coerceIn(-1, 1)
 
     private val _state = MutableStateFlow(
         PlaybackUiState(
             playbackSpeed = initialSpeed,
+            expression = Expression.level(prefs.getInt(KEY_EXPRESSION, Expression.DEFAULT)),
             dspPresetId = initialDsp.id,
             customVoiceMode = initialCustomVoiceMode
         )
@@ -355,7 +363,7 @@ class TtsPlaybackController(
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        val clamped = speed.coerceIn(0.65f, 1.80f)
+        val clamped = speed.coerceIn(MIN_SPEED, MAX_SPEED)
         val changed = kotlin.math.abs(_state.value.playbackSpeed - clamped) > 0.005f
         prefs.edit().putFloat(KEY_SPEED, clamped).apply()
         _state.value = _state.value.copy(playbackSpeed = clamped)
@@ -372,11 +380,25 @@ class TtsPlaybackController(
      * with Android's pitch-preserving time stretch. The Chinese VITS engine bakes speed into the
      * audio it generates, so its track always plays at 1.0x.
      */
+    /**
+     * English fork: how much feeling the voices read with, 0 (calm) to 100 (dramatic). It applies to
+     * lines made from now on by the phone's Qwen engine or the PC; lines already saved were made at
+     * whatever the setting was then, and are kept apart by it.
+     */
+    fun setExpression(level: Int) {
+        val now = Expression.level(level)
+        val changed = now != _state.value.expression
+        prefs.edit().putInt(KEY_EXPRESSION, now).apply()
+        _state.update { it.copy(expression = now) }
+        runCatching { daemon?.setExpression(Expression.temperature(now)) }
+        if (changed && _state.value.isPlaying) hotRestartCurrentLine()
+    }
+
     private fun applyTrackSpeed() {
         val track = audioTrack ?: return
         val isCustomVits =
             modelManager.resolveEffectiveTtsEngineId() == ModelDownloadManager.PACK_TTS_CUSTOM_VITS
-        val speed = if (isCustomVits) 1.0f else _state.value.playbackSpeed.coerceIn(0.65f, 1.80f)
+        val speed = if (isCustomVits) 1.0f else _state.value.playbackSpeed.coerceIn(MIN_SPEED, MAX_SPEED)
         runCatching {
             track.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1.0f)
             trackSpeed = speed
@@ -486,6 +508,7 @@ class TtsPlaybackController(
         langOverride: String
     ): LineAudioKey {
         val lang = langOverride.takeIf { it != "auto" } ?: line.detectedLang
+        val isVits = modelManager.resolveEffectiveTtsEngineId() == ModelDownloadManager.PACK_TTS_CUSTOM_VITS
         return LineAudioKey(
             bookId = bookId,
             chapterIndex = chapterIndex,
@@ -496,7 +519,8 @@ class TtsPlaybackController(
             // only the lines it touches
             text = SpeechCase.forSpeech(pronunciation.rulesFor(bookId).apply(line.text)),
             lang = lang,
-            modelVersion = modelVersion,
+            // English fork: audio made at another expression setting is other audio
+            modelVersion = modelVersion + if (isVits) "" else Expression.tag(_state.value.expression),
             speedBucket = speedBucket,
             speakerId = speakerIdForVoiceId(voiceId)
         )
@@ -1001,6 +1025,7 @@ class TtsPlaybackController(
                     val lineAccum = ArrayList<FloatArray>(16)
                     val lineDone = CompletableDeferred<Pair<Int, String>>()
                     try {
+                        d.setExpression(Expression.temperature(_state.value.expression))
                         d.synthesizeStream(
                             cacheKey.text,
                             cacheKey.lang,
@@ -1284,6 +1309,7 @@ class TtsPlaybackController(
             val lineDone = CompletableDeferred<Pair<Int, String>>()
 
             try {
+                d.setExpression(Expression.temperature(_state.value.expression))
                 d.synthesizeStream(
                     key.text,
                     key.lang,

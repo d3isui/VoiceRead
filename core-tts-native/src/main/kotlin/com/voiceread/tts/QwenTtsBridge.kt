@@ -32,6 +32,9 @@ object QwenTtsBridge {
     ): Int
 
     external fun nativeCancel(handle: Long)
+
+    /** English fork: the sampling temperature for the lines made from now on; 0 for the model's own. */
+    external fun nativeSetTemperature(temperature: Float)
     external fun nativeFree(handle: Long)
     external fun nativeLastError(): String
     external fun nativePinPerfCores()

@@ -16,6 +16,9 @@
 #include "qwen.h"
 
 #define LOG_TAG "VoiceReadTTS"
+
+// English fork: the sampling temperature for the next lines; 0 means the model's own.
+static std::atomic<float> g_temperature{0.0f};
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
@@ -412,6 +415,14 @@ Java_com_voiceread_tts_QwenTtsBridge_nativeSynthesizeStream(
     p.lang = (lang_c && lang_c[0] != '\0') ? lang_c : "auto";
     p.max_new_tokens = maxTokens > 24 ? maxTokens : 240;
     p.repetition_penalty = repPenalty > 1.0f ? repPenalty : 1.35f;
+    // English fork: how freely the voice is sampled, set from the app's expression setting.
+    // Nothing set, or a value outside what makes sense, leaves the model's own.
+    {
+        const float t = g_temperature.load(std::memory_order_relaxed);
+        if (t >= 0.2f && t <= 1.5f) {
+            p.temperature = t;
+        }
+    }
 
     if (has_preencoded_spk) {
         p.ref_spk_emb = spk_emb.data();
@@ -474,6 +485,11 @@ Java_com_voiceread_tts_QwenTtsBridge_nativeSynthesizeStream(
         LOGE("qt_synthesize failed (%d): %s", static_cast<int>(st), qt_last_error());
     }
     return static_cast<jint>(st);
+}
+
+JNIEXPORT void JNICALL
+Java_com_voiceread_tts_QwenTtsBridge_nativeSetTemperature(JNIEnv * /*env*/, jobject /*thiz*/, jfloat temperature) {
+    g_temperature.store(temperature, std::memory_order_relaxed);
 }
 
 JNIEXPORT void JNICALL
