@@ -242,6 +242,22 @@ class TtsPlaybackController(
     // English fork: what has been learned of each engine's pace, for holding a line back until it can play through
     private val holdbacks = java.util.concurrent.ConcurrentHashMap<String, LineHoldback>()
     private fun holdbackFor(tier: String): LineHoldback = holdbacks.getOrPut(tier) { LineHoldback() }
+
+    /** The engine's own account of a line, cut down to what matters: the prompt, each stage per frame, the sound decoder. */
+    private fun shortPerf(raw: String): String {
+        fun pick(name: String, what: Regex): String? =
+            raw.split("; ").firstOrNull { it.startsWith(name) }?.let { what.find(it)?.groupValues?.get(1) }
+        val perFrame = Regex("""([\d.]+) ms/frame""")
+        val whole = Regex("""^\w+ ([\d.]+) ms""")
+        val parts = listOfNotNull(
+            pick("Prefill", whole)?.let { "prompt ${it.substringBefore('.')} ms" },
+            pick("TalkerDecode", perFrame)?.let { "talker $it ms a frame" },
+            pick("CodePredictor", perFrame)?.let { "code predictor $it ms a frame" },
+            pick("CodecDecode", whole)?.let { "sound decoder ${it.substringBefore('.')} ms in all" },
+            Regex("""\((\d+) frames""").find(raw)?.groupValues?.get(1)?.let { "$it frames (80 ms of speech each)" }
+        )
+        return if (parts.isEmpty()) raw.take(300) else parts.joinToString(", ")
+    }
     private var bindDeferred: CompletableDeferred<ITtsDaemon?>? = null
     private var playbackJob: Job? = null
     private var precacheJob: Job? = null
@@ -1083,6 +1099,10 @@ class TtsPlaybackController(
                         lineDone.complete(-3 to (t.message ?: "Synthesis error"))
                     }
                     val (status, errMsg) = lineDone.await()
+                    // where the time went, from the phone's own engine: its figures for the line just made
+                    if (status == 0 && tierTag != "pc") {
+                        runCatching { d.lastPerf() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { PerfLog.add("    of which: ${shortPerf(it)}") }
+                    }
                     if (status == 0) {
                         holdbackFor(tierTag).learned(
                             letters = cacheKey.text.length,

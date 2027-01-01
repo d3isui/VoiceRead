@@ -1,3 +1,4 @@
+#include <mutex>
 #include <jni.h>
 #include <android/log.h>
 #include <sched.h>
@@ -187,7 +188,21 @@ static std::string describe_cpu_layout(const CpuLayout & l) {
     return out.empty() ? "unknown" : out + " GHz";
 }
 
+// English fork: where the time of the last line went, as the engine itself reports it at the end of
+// each line ("[Perf] TalkerDecode 4100.0 ms (48 frames, 85.42 ms/frame)" and so on). Kept for the
+// app's speed log.
+static std::mutex g_perf_mutex;
+static std::string g_perf_lines;
+
 static void android_log_bridge(enum qt_log_level level, const char * msg, void * /*user_data*/) {
+    if (msg && strncmp(msg, "[Perf] ", 7) == 0) {
+        std::lock_guard<std::mutex> lock(g_perf_mutex);
+        if (strncmp(msg + 7, "PromptBuild", 11) == 0) g_perf_lines.clear();
+        if (g_perf_lines.size() < 900) {
+            if (!g_perf_lines.empty()) g_perf_lines += "; ";
+            g_perf_lines += (msg + 7);
+        }
+    }
     if (level >= QT_LOG_ERROR) {
         LOGE("%s", msg);
     } else if (level >= QT_LOG_INFO) {
@@ -510,6 +525,12 @@ Java_com_voiceread_tts_QwenTtsBridge_nativeSynthesizeStream(
 JNIEXPORT void JNICALL
 Java_com_voiceread_tts_QwenTtsBridge_nativeSetTemperature(JNIEnv * /*env*/, jobject /*thiz*/, jfloat temperature) {
     g_temperature.store(temperature, std::memory_order_relaxed);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_voiceread_tts_QwenTtsBridge_nativeLastPerf(JNIEnv * env, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lock(g_perf_mutex);
+    return env->NewStringUTF(g_perf_lines.c_str());
 }
 
 JNIEXPORT void JNICALL

@@ -53,4 +53,6 @@ interface ITtsDaemon {
     boolean ensureRemoteLoaded(String address, String pairingCode);
     // English fork: how freely the voice is sampled (its temperature) for the lines made from now on
     void setExpression(float temperature);
+    // English fork: where the time of the last line went (the phone's Qwen engine only; empty otherwise)
+    String lastPerf();
 }

@@ -553,6 +553,8 @@ class TtsDaemonService : Service() {
             runCatching { QwenTtsBridge.nativeSetTemperature(temperature) }
         }
 
+        override fun lastPerf(): String = runCatching { QwenTtsBridge.nativeLastPerf() }.getOrDefault("")
+
         override fun getEngineInfo(): String {
             return when (engineMode) {
                 EngineMode.QWEN -> runCatching { QwenTtsBridge.nativeEngineInfo() }.getOrDefault("")

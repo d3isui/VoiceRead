@@ -35,6 +35,9 @@ object QwenTtsBridge {
 
     /** English fork: the sampling temperature for the lines made from now on; 0 for the model's own. */
     external fun nativeSetTemperature(temperature: Float)
+
+    /** English fork: where the time of the last line went, in the engine's own words; empty before the first line. */
+    external fun nativeLastPerf(): String
     external fun nativeFree(handle: Long)
     external fun nativeLastError(): String
     external fun nativePinPerfCores()
