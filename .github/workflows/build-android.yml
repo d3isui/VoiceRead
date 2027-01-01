@@ -96,6 +96,19 @@ jobs:
               s = base64.b64encode(b.getvalue()).decode()
               # numbered: the log does not always keep lines in the order they were printed
               for k in range(0, len(s), 1000): print('B64', kind, k // 1000, s[k:k + 1000])
+          # the layout audit: larger, four to a sheet
+          files = sorted(glob.glob('app/build/theme-shots/audit-*.png'))
+          for n in range(0, len(files), 4):
+              ims = [Image.open(f).convert('RGB') for f in files[n:n + 4]]
+              ims = [i.resize((400, i.height * 400 // i.width), Image.LANCZOS) for i in ims]
+              h = max(i.height for i in ims)
+              sheet = Image.new('RGB', (len(ims) * 406, h), '#888')
+              for k, i in enumerate(ims): sheet.paste(i, (k * 406, 0))
+              b = io.BytesIO(); sheet.save(b, 'JPEG', quality=80)
+              kind = f'audit{n // 4}'
+              print('SHEET', kind, ' '.join(os.path.basename(f)[:-4] for f in files[n:n + 4]))
+              s = base64.b64encode(b.getvalue()).decode()
+              for k in range(0, len(s), 1000): print('B64', kind, k // 1000, s[k:k + 1000])
           PY
 
       - name: Prepare versioned APK

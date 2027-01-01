@@ -97,7 +97,17 @@ class ThemeShotsTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900))
         val view = activity.findViewById<android.view.View>(android.R.id.content)
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(bitmap))
+        val canvas = Canvas(bitmap)
+        view.draw(canvas)
+        // sheets and dialogs are windows of their own, drawn over the page
+        for (root in android.view.inspector.WindowInspector.getGlobalWindowViews()) {
+            if (root === view.rootView || root.width == 0) continue
+            val at = IntArray(2).also { root.getLocationOnScreen(it) }
+            canvas.save()
+            canvas.translate(at[0].toFloat(), at[1].toFloat())
+            root.draw(canvas)
+            canvas.restore()
+        }
         assertTrue("$name was not drawn", (0 until 40).map { bitmap.getPixel(bitmap.width / 2, it * bitmap.height / 40) }.distinct().size > 1)
         File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         activity.setContent { }
@@ -106,14 +116,15 @@ class ThemeShotsTest {
     }
 
     @Composable
-    private fun Reader(theme: AppTheme, theater: Boolean) = ReaderScreen(
+    private fun Reader(theme: AppTheme, theater: Boolean, tune: Boolean = false, state: PlaybackUiState = playing) = ReaderScreen(
         book = books[0],
         chapters = List(12) { BookChapterEntity("b1", it, "Chapter ${it + 1}: The Third Lantern", 0, 0) },
         currentChapterIndex = 0,
         scriptLines = lines,
         characters = people,
-        playback = playing,
+        playback = state,
         appearance = Appearance(theme, DarkMode.LIGHT),
+        initialTuneSheet = tune,
         chapterCachedCount = 2,
         activeTtsEngineId = "",
         downloadedEngines = emptyList(),
@@ -200,6 +211,63 @@ class ThemeShotsTest {
                 }
             }
         }
+    }
+
+    /**
+     * The screens as they are, for looking over the layout: once on an ordinary phone, and once on
+     * a narrower one with large text, which is where rows stop lining up.
+     */
+    @Test
+    fun audit() {
+        val theme = AppTheme.entries.first()
+        for ((tag, qualifiers, fontScale) in listOf(Triple("std", "w411dp-h891dp-xhdpi", 1f), Triple("big", "w360dp-h800dp-xhdpi", 1.3f))) {
+            fun at(height: Int) {
+                org.robolectric.RuntimeEnvironment.setQualifiers(qualifiers.replace(Regex("h\\d+dp"), "h${height}dp"))
+                org.robolectric.RuntimeEnvironment.setFontScale(fontScale)
+            }
+            at(if (tag == "std") 891 else 800)
+            shoot("audit-1library-$tag", theme, false) {
+                BookshelfScreen(
+                    books = books, isImporting = false, importStatus = "", onImportBookClick = {},
+                    onOpenBook = {}, onOpenCast = {}, onDeleteBook = {}
+                )
+            }
+            shoot("audit-2empty-$tag", theme, false) {
+                BookshelfScreen(
+                    books = emptyList(), isImporting = false, importStatus = "", onImportBookClick = {},
+                    onOpenBook = {}, onOpenCast = {}, onDeleteBook = {}
+                )
+            }
+            shoot("audit-3reader-$tag", theme, false) { Reader(theme, theater = false) }
+            shoot("audit-4paused-$tag", theme, false) { Reader(theme, theater = false, state = playing.copy(isPlaying = false, statusHint = "")) }
+            shoot("audit-5theater-$tag", theme, true) { Reader(theme, theater = true) }
+            shoot("audit-6cast-$tag", theme, false) {
+                CastMappingScreen(
+                    book = books[0].copy(castAnalysisMode = "PC_DIRECTOR"), characters = people.map { if (it.characterId == "a") it.copy(assignedVoiceId = "v1") else it }, voices = voices,
+                    director = DirectorPanel(pcName = "Desk", chaptersDone = 12, chaptersTotal = 12), playingPreviewPath = null,
+                    casting = sheet,
+                    onBack = {}, onTopXChanged = {}, onModeChanged = {}, onRunDirector = {}, onStopDirector = {},
+                    onAutoAssignClick = {}, onAssignVoice = { _, _ -> }, onToggleCharacterGender = { _, _ -> },
+                    onTogglePreviewVoice = {}, onGoRecordNewVoice = {}, onStartMultiVoiceReading = {}
+                )
+            }
+            shoot("audit-7voices-$tag", theme, false) {
+                VoiceStudioScreen(
+                    voices = voices, recorderState = RecorderUiState(), isFloatingBallActive = false, defaultFullbandRaw = true,
+                    isPurifying = false, pendingDraft = null, playingPreviewPath = null,
+                    onStartInternalRecord = {}, onStartMicRecord = {}, onToggleFloatingBall = {}, onStopRecord = {},
+                    onImportAudioFile = {}, onTogglePreviewAudio = {}, onSaveDraftVoice = { _, _, _, _, _ -> },
+                    onDiscardDraft = {}, onEditVoiceMeta = { _, _, _, _ -> }, onDeleteVoice = {}
+                )
+            }
+            // the settings sheet, on a screen tall enough to show all of it
+            at(1900)
+            shoot("audit-8settings-$tag", theme, false) {
+                Reader(theme, theater = false, tune = true, state = playing.copy(sleepMinutesLeft = 23, expression = 70, playbackSpeed = 1.15f))
+            }
+        }
+        org.robolectric.RuntimeEnvironment.setQualifiers("w411dp-h891dp-xhdpi")
+        org.robolectric.RuntimeEnvironment.setFontScale(1f)
     }
 
     @Test

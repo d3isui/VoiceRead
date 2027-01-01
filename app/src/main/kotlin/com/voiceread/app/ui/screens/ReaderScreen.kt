@@ -156,7 +156,9 @@ fun ReaderScreen(
     // English fork: sleep timer. Minutes, 0 for off, TtsPlaybackController.SLEEP_AT_CHAPTER_END for the end of the chapter.
     onSetSleepTimer: (minutes: Int) -> Unit = {},
     // English fork: how much feeling the voices read with, 0 to 100 (com.voiceread.book.Expression)
-    onChangeExpression: (level: Int) -> Unit = {}
+    onChangeExpression: (level: Int) -> Unit = {},
+    // for drawing the settings sheet in tests
+    initialTuneSheet: Boolean = false
 ) {
     val colors = LocalVoiceReadColors.current
     val style = themeStyle
@@ -167,7 +169,7 @@ fun ReaderScreen(
     // the bars around the story: the theater view is dark in every theme
     val page = if (theaterMode) LocalAppTheme.current.theater else colors
     var showTocSheet by remember { mutableStateOf(false) }
-    var showTuneSheet by remember { mutableStateOf(false) }
+    var showTuneSheet by remember { mutableStateOf(initialTuneSheet) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var selectedLineForAction by remember { mutableStateOf<ScriptLine?>(null) }
     var pickingSpeakerForLine by remember { mutableStateOf<ScriptLine?>(null) }
