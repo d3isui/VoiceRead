@@ -80,6 +80,7 @@ fun EditorialBookCover(
     seed: Int,
     modifier: Modifier = Modifier
 ) {
+    val coverText = 1f / androidx.compose.ui.platform.LocalDensity.current.fontScale
     val pair = COVER_GRADIENTS[kotlin.math.abs(seed) % COVER_GRADIENTS.size]
     Box(
         modifier = modifier
@@ -109,8 +110,9 @@ fun EditorialBookCover(
                 fontFamily = themeStyle.display,
                 fontWeight = FontWeight.Bold,
                 // small enough that a word like "Letters" is not broken across two lines
-                fontSize = displaySize(13.sp),
-                lineHeight = 18.sp,
+                // the cover is a picture of a fixed size: its words do not grow with the phone's text size
+                fontSize = displaySize(13.sp) * coverText,
+                lineHeight = 18.sp * coverText,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
@@ -125,7 +127,7 @@ fun EditorialBookCover(
                 Text(
                     text = author,
                     color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 11.sp,
+                    fontSize = 11.sp * coverText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

@@ -817,7 +817,7 @@ fun ReaderScreen(
                             Text(
                                 text = label,
                                 color = if (sel) colors.onAccent else colors.textPrimary,
-                                fontSize = 12.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
