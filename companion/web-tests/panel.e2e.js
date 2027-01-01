@@ -191,9 +191,13 @@ const liveSetting = (name) => {
   if (process.env.VR_KEEP !== '1') {
     await clickButton('Quit the companion');
     await page.waitForSelector('#gone');
-    await new Promise((r) => setTimeout(r, 1500));
-    check((await request(PANEL + '/api/state')).status === 0 && (await request('http://127.0.0.1:' + stoppedPort + '/health')).status === 0,
-      'Quit ends the companion and the speech server with it, and the page says so');
+    // a speech server with its models loaded takes a moment to go; it is given fifteen seconds, not one and a half
+    let down = false;
+    for (let i = 0; i < 30 && !down; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      down = (await request(PANEL + '/api/state')).status === 0 && (await request('http://127.0.0.1:' + stoppedPort + '/health')).status === 0;
+    }
+    check(down, 'Quit ends the companion and the speech server with it, and the page says so');
   }
   await browser.close();
   console.log('\n' + passed + ' checks passed');
