@@ -174,6 +174,7 @@ fun CastMappingScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     Surface(
                         shape = themeShape(18.dp),
                         color = colors.accentSoft,
@@ -188,7 +189,7 @@ fun CastMappingScreen(
                         ) {
                             Icon(Icons.Rounded.AutoAwesome, null, tint = colors.accent, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Auto-assign", color = colors.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Auto-assign", color = colors.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -323,7 +324,8 @@ fun CastMappingScreen(
                                 text = "Number of separate voices",
                                 color = colors.textPrimary,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
                             Surface(
                                 shape = themeShape(12.dp),
@@ -334,6 +336,8 @@ fun CastMappingScreen(
                                     color = colors.accent,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                                 )
                             }

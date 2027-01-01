@@ -1,5 +1,6 @@
 package com.voiceread.app.ui.screens
 
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -114,6 +115,21 @@ fun BookshelfScreen(
     val activeFandom = chosenFandom?.takeIf { f -> fandomCounts.any { it.first == f } }
     val showSeries = seriesChosen && seriesGroups.isNotEmpty()
     var detailsFor by remember { mutableStateOf<BookEntity?>(null) }
+    // English fork: deleting a book asks first. One tap on the small bin used to remove the book
+    // and every line of audio saved for it, with no way back.
+    var deleting by remember { mutableStateOf<BookEntity?>(null) }
+    deleting?.let { book ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            containerColor = colors.surface,
+            title = { Text("Delete “${book.title}”?", maxLines = 3, overflow = TextOverflow.Ellipsis) },
+            text = { Text("The book goes, with the audio saved for it and the voices made from it. This can't be undone.", fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(onClick = { deleting = null; onDeleteBook(book) }) { Text("Delete", color = colors.danger, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Keep", color = colors.textPrimary) } }
+        )
+    }
     val uriHandler = LocalUriHandler.current
     val openOnAo3: (String) -> Unit = { url -> runCatching { uriHandler.openUri(url) } }
 
@@ -288,7 +304,9 @@ fun BookshelfScreen(
                 Text(
                     text = "Audiobooks in your own voices",
                     color = colors.textSecondary,
-                    fontSize = 12.5.sp
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             IconButton(onClick = { showAppearance = true }) {
@@ -300,12 +318,12 @@ fun BookshelfScreen(
                 modifier = Modifier.clickable(enabled = !isImporting, onClick = onImportBookClick)
             ) {
                 Row(
-                    modifier = Modifier.themeGloss().padding(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier.themeGloss().heightIn(min = 44.dp).padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(Icons.Rounded.Add, null, tint = colors.onAccent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("Import", color = colors.onAccent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Import", color = colors.onAccent, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -400,7 +418,7 @@ fun BookshelfScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Add a book from your phone: EPUB, PDF, Kindle (MOBI, AZW3) without copy protection, FB2, Word, RTF, HTML or plain text. Chapters and characters are found automatically and matched to the voices you've saved.",
+                        text = "EPUB, PDF, Kindle without copy protection, FB2, Word, RTF, HTML or plain text. Chapters and characters are found for you.",
                         color = colors.textSecondary,
                         fontSize = 13.5.sp,
                         lineHeight = 21.sp
@@ -412,7 +430,7 @@ fun BookshelfScreen(
                         modifier = Modifier.clickable(onClick = onImportBookClick)
                     ) {
                         Text(
-                            text = "Import your first EPUB / TXT",
+                            text = "Add your first book",
                             color = colors.onAccent,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -428,7 +446,7 @@ fun BookshelfScreen(
                     book = book,
                     onOpen = { onOpenBook(book) },
                     onOpenCast = { onOpenCast(book) },
-                    onDelete = { onDeleteBook(book) },
+                    onDelete = { deleting = book },
                     // offered for books that came from AO3 or from a saved HTML file
                     canCheckForChapters = book.format == "EPUB" &&
                         (ao3Sources.containsKey(book.id) || book.filePath.substringAfterLast('/').startsWith("html_")),
@@ -684,23 +702,24 @@ private fun BookCardRow(
             )
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.Top) {
                     Text(
                         text = book.title,
                         color = colors.textPrimary,
                         fontFamily = themeStyle.display,
                         fontSize = displaySize(16.5.sp),
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                    // a full-size target, pulled up into the card's corner so the title keeps its line
+                    IconButton(onClick = onDelete, modifier = Modifier.size(44.dp).offset(x = 8.dp, y = (-8).dp)) {
                         Icon(
                             Icons.Rounded.DeleteOutline,
                             contentDescription = "Delete book",
                             tint = colors.textSecondary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

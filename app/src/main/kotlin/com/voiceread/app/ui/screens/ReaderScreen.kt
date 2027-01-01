@@ -1,5 +1,9 @@
 package com.voiceread.app.ui.screens
 
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -175,7 +179,13 @@ fun ReaderScreen(
     var pickingSpeakerForLine by remember { mutableStateOf<ScriptLine?>(null) }
     // English fork: pronunciation fixes sheet. null = closed, otherwise the line it was opened from ("" for none)
     var pronunciationFromLine by remember { mutableStateOf<String?>(null) }
-    var fontSizeSp by remember { mutableFloatStateOf(18f) }
+    // English fork: the chosen text size is kept between visits (it used to go back to 18 every
+    // time a book was opened), and the book's text follows the phone's text size in full
+    val readerContext = LocalContext.current
+    val readerPrefs = remember { readerContext.getSharedPreferences("reader_view", android.content.Context.MODE_PRIVATE) }
+    var fontSizeSp by remember { mutableFloatStateOf(readerPrefs.getFloat("text_size_sp", 18f).coerceIn(14f, 26f)) }
+    LaunchedEffect(fontSizeSp) { readerPrefs.edit().putFloat("text_size_sp", fontSizeSp).apply() }
+    val readingScale = com.voiceread.app.ui.theme.LocalReadingScale.current
 
     val listState = rememberLazyListState()
     val isCurrentBookPlaying = playback.bookId == book.id && playback.chapterIndex == currentChapterIndex
@@ -266,9 +276,12 @@ fun ReaderScreen(
                     Text(
                         text = "${book.title} · cast of ${book.castTopX}",
                         color = page.textSecondary,
-                        fontSize = 11.5.sp
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 // 伴读 ↔ 剧场 一键切换胶囊
                 Surface(
                     shape = themeShape(18.dp),
@@ -279,7 +292,7 @@ fun ReaderScreen(
                     }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 36.dp).padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -293,7 +306,9 @@ fun ReaderScreen(
                             text = if (theaterMode) "Read" else "Theater",
                             color = page.accent,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -333,8 +348,8 @@ fun ReaderScreen(
                                 text = currentChapterTitle,
                                 color = colors.textPrimary,
                                 fontFamily = style.display,
-                                fontSize = displaySize((fontSizeSp + 4f).sp),
-                                lineHeight = displaySize((fontSizeSp + 4f).sp) * 1.25f,
+                                fontSize = displaySize(((fontSizeSp + 4f) * readingScale).sp),
+                                lineHeight = displaySize(((fontSizeSp + 4f) * readingScale).sp) * 1.25f,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(bottom = 12.dp)
                             )
@@ -390,8 +405,8 @@ fun ReaderScreen(
                                                 color = if (isActive) colors.onHighlight else colors.textPrimary,
                                                 fontFamily = style.reader,
                                                 letterSpacing = 0.sp,
-                                                fontSize = (fontSizeSp * style.readerScale).sp,
-                                                lineHeight = (fontSizeSp * style.readerScale * style.readerLineHeight).sp
+                                                fontSize = (fontSizeSp * readingScale * style.readerScale).sp,
+                                                lineHeight = (fontSizeSp * readingScale * style.readerScale * style.readerLineHeight).sp
                                             )
                                         }
                                     }
@@ -525,6 +540,42 @@ fun ReaderScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(Modifier.width(8.dp))
+                        // English fork: speed is one tap away. Each tap goes to the next usual speed
+                        // and round again; the slider for anything in between is in the settings sheet.
+                        Surface(
+                            shape = themeShape(14.dp),
+                            color = page.surfaceElevated,
+                            modifier = Modifier.clickable(onClickLabel = "Change reading speed") {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val speeds = TtsPlaybackController.SUPPORTED_SPEEDS
+                                onChangeSpeed(speeds.firstOrNull { it > playback.playbackSpeed + 0.03f } ?: speeds.first())
+                            }
+                        ) {
+                            Box(Modifier.heightIn(min = 32.dp).widthIn(min = 48.dp).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = String.format(java.util.Locale.US, "%.2f", playback.playbackSpeed).trimEnd('0').trimEnd('.') + "x",
+                                    color = page.textPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        if (playback.sleepMinutesLeft > 0 || playback.sleepAtChapterEnd) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(shape = themeShape(14.dp), color = page.surfaceElevated, modifier = Modifier.clickable { showTuneSheet = true }) {
+                                Row(Modifier.heightIn(min = 32.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Bedtime, "Sleep timer", tint = page.textPrimary, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (playback.sleepAtChapterEnd) "chapter" else "${playback.sleepMinutesLeft} min",
+                                        color = page.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
                         val pillBg = when {
                             isPrecachingThisChapter -> page.accent
                             isChapterFullyCached -> page.surfaceElevated
@@ -678,7 +729,7 @@ fun ReaderScreen(
 
     // 排版、纸感主题、语速与 DSP 听感抽屉
     if (showTuneSheet) {
-        ModalBottomSheet(onDismissRequest = { showTuneSheet = false }, containerColor = colors.surface) {
+        SheetOrInPlace(inPlace = initialTuneSheet, onDismiss = { showTuneSheet = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1341,4 +1392,14 @@ private fun TheaterViewBody(
             }
         }
     }
+}
+
+
+/** A bottom sheet; or, for drawing it in tests, the same content straight on the page. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SheetOrInPlace(inPlace: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val colors = LocalVoiceReadColors.current
+    if (inPlace) Surface(color = colors.surface, modifier = Modifier.fillMaxSize()) { Column(content = content) }
+    else ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface, content = content)
 }

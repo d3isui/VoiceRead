@@ -1,5 +1,7 @@
 package com.voiceread.app.ui.theme
 
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -134,6 +136,11 @@ fun themeShape(radius: Dp): Shape = themeStyle.shape(radius)
 fun themeBorder(width: Dp, color: Color = LocalVoiceReadColors.current.hairline): BorderStroke =
     BorderStroke(maxOf(width, themeStyle.borderWidth), color)
 
+private const val MAX_CONTROL_SCALE = 1.15f
+
+/** How much larger than the controls the book's text is drawn, to follow the phone's text size in full. */
+val LocalReadingScale = staticCompositionLocalOf { 1f }
+
 /** The size of a heading in the theme's display font. Some of them draw small for their size. */
 @Composable
 @ReadOnlyComposable
@@ -159,9 +166,12 @@ private fun typographyOf(style: ThemeStyle): Typography {
         titleMedium = control.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp),
         titleSmall = control.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
         // every Text without a style of its own starts from this one
-        bodyLarge = ui.copy(fontWeight = FontWeight.Normal, fontSize = 17.sp, lineHeight = style.uiLineHeight),
-        bodyMedium = control.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 21.sp),
-        bodySmall = control.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 17.sp),
+        // Line heights are given as a share of the text's size. Most text on the screens sets its
+        // own size and nothing else; with a line height fixed for 17sp, small text sat in lines
+        // twice its height.
+        bodyLarge = ui.copy(fontWeight = FontWeight.Normal, fontSize = 17.sp, lineHeight = (style.uiLineHeight.value / 17f).em),
+        bodyMedium = control.copy(fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 1.5.em),
+        bodySmall = control.copy(fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 1.42.em),
         labelLarge = control.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
         labelMedium = control.copy(fontWeight = FontWeight.Medium, fontSize = 12.sp),
         labelSmall = control.copy(fontWeight = FontWeight.Medium, fontSize = 11.sp)
@@ -215,7 +225,17 @@ fun VoiceReadTheme(theme: AppTheme, dark: Boolean, content: @Composable () -> Un
         Shapes(corner(6.dp), corner(8.dp), corner(12.dp), corner(18.dp), corner(26.dp))
     }
 
-    CompositionLocalProvider(LocalVoiceReadColors provides c, LocalAppTheme provides theme) {
+    // Buttons, tabs and rows are laid out for text up to a little larger than usual; beyond that
+    // they stop fitting and wrap a letter at a time. The phone's text size is followed up to
+    // MAX_CONTROL_SCALE for those, and in full for the book's own text (readingScale).
+    val density = LocalDensity.current
+    val controls = remember(density) { Density(density.density, density.fontScale.coerceAtMost(MAX_CONTROL_SCALE)) }
+    CompositionLocalProvider(
+        LocalVoiceReadColors provides c,
+        LocalAppTheme provides theme,
+        LocalDensity provides controls,
+        LocalReadingScale provides (density.fontScale / controls.fontScale)
+    ) {
         MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes, content = content)
     }
 }

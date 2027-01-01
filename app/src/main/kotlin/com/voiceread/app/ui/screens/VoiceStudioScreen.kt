@@ -1,5 +1,6 @@
 package com.voiceread.app.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
@@ -184,7 +185,8 @@ fun VoiceStudioScreen(
                     modifier = Modifier.padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val modes = listOf("Internal audio", "Microphone", "Import file")
+                    // short enough to stay on one line each, on a narrow phone with large text
+                    val modes = listOf("Phone audio", "Microphone", "Import file")
                     modes.forEachIndexed { idx, label ->
                         val active = pagerState.currentPage == idx
                         Surface(
@@ -200,13 +202,16 @@ fun VoiceStudioScreen(
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 9.dp)
+                                modifier = Modifier.heightIn(min = 44.dp).padding(horizontal = 4.dp)
                             ) {
                                 Text(
                                     text = label,
                                     color = if (active) colors.textPrimary else colors.textSecondary,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                    fontSize = 13.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -392,7 +397,7 @@ fun VoiceStudioScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No recorded voices yet. Use “Internal audio” or “Microphone” above.",
+                        text = "No recorded voices yet. Use “Phone audio” or “Microphone” above.",
                         color = colors.textSecondary,
                         fontSize = 12.5.sp,
                         modifier = Modifier.padding(14.dp)
@@ -491,7 +496,7 @@ private fun CaptureModeCard(
     val haptics = LocalHapticFeedback.current
 
     val title = when (page) {
-        0 -> "Internal audio · no room noise"
+        0 -> "Phone audio · no room noise"
         1 -> "Microphone · record live"
         else -> "Import audio/video"
     }
