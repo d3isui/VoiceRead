@@ -545,14 +545,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleImportBookUri(uri: Uri) {
         val displayName = resolveDisplayName(uri) ?: "Untitled book.txt"
-        val ext = displayName.substringAfterLast('.', "").lowercase()
-        if (ext.isNotEmpty() && ext !in setOf("txt", "epub", "html", "htm", "xhtml")) {
-            importErrorState.value = "Only TXT, EPUB and HTML books are supported (.$ext files can't be read yet)."
-            return
-        }
+        // English fork: the file is judged by what is in it, and one the app can't open says why
         lifecycleScope.launch {
             isImportingBookState.value = true
-            importBookStatusState.value = "Indexing chapters and scanning characters in “${displayName.substringBeforeLast('.')}”…"
+            importBookStatusState.value = "Reading “${displayName.substringBeforeLast('.')}”, finding its chapters and characters…"
             try {
                 val book = appInstance.repository.importBookFromUri(uri, displayName)
                 emitMessage("Imported “${book.title}” (${book.totalChapters} chapters). Cast is ready.")

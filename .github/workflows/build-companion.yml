@@ -278,12 +278,17 @@ jobs:
           git clone --quiet https://github.com/Priya22/project-dialogism-novel-corpus "$RUNNER_TEMP/novels"
           git -C "$RUNNER_TEMP/novels" checkout --quiet e507a27b89a85c1e9710a897ad0b3f5a9ad73dc4
           ls "$RUNNER_TEMP/novels/data" | wc -l
+          # Sample Kindle files, packed every way and some copy-protected, from the libmobi project:
+          # read by the tests, at one fixed commit, and never part of the app.
+          git clone --quiet https://github.com/bfabiszewski/libmobi "$RUNNER_TEMP/kindle"
+          git -C "$RUNNER_TEMP/kindle" checkout --quiet 906274205c11944b628da1c553b255acb1af7c55
 
       - name: Run the phone's client code against the running companion
         run: |
           set -o pipefail
           chmod +x gradlew
           export VOICEREAD_NOVEL_CORPUS="$RUNNER_TEMP/novels/data"
+          export VOICEREAD_MOBI_SAMPLES="$RUNNER_TEMP/kindle/tests/samples"
           export VOICEREAD_COMPANION_ADDRESS=127.0.0.1:8765
           export VOICEREAD_COMPANION_CODE="$(cat run/pairing-code.txt)"
           export VOICEREAD_COMPANION_WAV="$PWD/run/ref.wav"
@@ -291,7 +296,7 @@ jobs:
           export VOICEREAD_COMPANION_DISCOVERY=1
           export VOICEREAD_COMPANION_DIRECTOR=1
           ./gradlew -p windows :core-book-engine:test :core-cast-analyzer:test --no-daemon --info \
-            | grep -E "live synthesis|live expression|voice design|voice casting|cloned from|discovery found|director scenes|novels, |tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
+            | grep -E "kindle samples|live synthesis|live expression|voice design|voice casting|cloned from|discovery found|director scenes|novels, |tests completed|FAILED|SKIPPED|BUILD|Test.*> .*(PASSED|FAILED)|AssertionError" || true
           # the filter above hides the exit code, so ask Gradle's own report
           python3 - <<'PY'
           import glob, sys, xml.etree.ElementTree as ET

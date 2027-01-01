@@ -14,6 +14,9 @@
 >   goes on by itself after a call.
 > - Next and previous on headphones or the lock screen change chapter, and there is a sleep timer
 >   in the reader's settings.
+> - Besides EPUB, plain text and HTML, it opens PDF, Kindle books (MOBI, AZW, AZW3) without copy
+>   protection, FB2, Word .docx, OpenDocument .odt, RTF and Markdown. Copy-protected books are
+>   refused; a PDF of scanned pages has no text to read.
 > - Reading speed is a slider from 0.5x to 2.5x, and an expression slider sets how calm or lively
 >   the voices read (Qwen engine on the phone, or the PC companion).
 > - The app ID is `com.voiceread.app.en`, so it installs alongside the original.

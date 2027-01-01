@@ -51,19 +51,30 @@ class VoiceReadRepository(
     fun observeCharacters(bookId: String) = db.bookDao().observeCharacters(bookId)
 
     suspend fun importBookFromUri(uri: Uri, displayName: String): BookEntity = withContext(Dispatchers.IO) {
-        val ext = displayName.substringAfterLast('.', "txt").lowercase()
+        // English fork: the file is known by what is in it. EPUB and plain text go in as they are;
+        // everything else (HTML, PDF, Kindle, FB2, Word, OpenDocument, RTF, Markdown) is first made
+        // into a simple page of chapters, and that into an EPUB in the library.
         val bookId = "book_${UUID.randomUUID().toString().take(8)}"
-        if (ext == "html" || ext == "htm" || ext == "xhtml") {
-            // English fork: a saved HTML book (such as AO3's HTML download) is converted to EPUB first
-            val html = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                ?: error("Can't read the selected book file")
-            return@withContext importBookFromHtml(html, displayName.substringBeforeLast('.'))
+        val fallbackTitle = displayName.substringBeforeLast('.')
+        val incoming = File(context.cacheDir, "incoming_$bookId")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(incoming).use { output -> input.copyTo(output) }
+            } ?: error("Can't read the selected book file")
+            when (val kind = com.voiceread.book.BookFormats.kindOf(incoming, displayName)) {
+                com.voiceread.book.BookFormats.Kind.EPUB, com.voiceread.book.BookFormats.Kind.TEXT -> {
+                    val ending = if (kind == com.voiceread.book.BookFormats.Kind.EPUB) "epub" else "txt"
+                    val dst = File(booksDir, "$bookId.$ending")
+                    incoming.copyTo(dst, overwrite = true)
+                    importBookFromLocalFile(dst, fallbackTitle)
+                }
+                com.voiceread.book.BookFormats.Kind.HTML -> importBookFromHtml(incoming.readBytes().toString(Charsets.UTF_8), fallbackTitle)
+                com.voiceread.book.BookFormats.Kind.PDF -> importBookFromHtml(PdfBookReader.toHtml(context, incoming, fallbackTitle), fallbackTitle)
+                else -> importBookFromHtml(com.voiceread.book.BookFormats.toHtml(kind, incoming, fallbackTitle), fallbackTitle)
+            }
+        } finally {
+            incoming.delete()
         }
-        val dst = File(booksDir, "$bookId.$ext")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(dst).use { output -> input.copyTo(output) }
-        } ?: error("Can't read the selected book file")
-        importBookFromLocalFile(dst, displayName.substringBeforeLast('.'))
     }
 
     /** English fork: saves pasted text as a TXT book and imports it. */

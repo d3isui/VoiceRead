@@ -58,7 +58,8 @@ object HtmlBookConverter {
         return "<html" in h || "<!doctype html" in h || "<body" in h
     }
 
-    private class Chapter(val title: String, val html: String)
+    /** [named]: the book gave this chapter its title. One the app had to number itself is not read out as if written. */
+    private class Chapter(val title: String, val html: String, val named: Boolean = true)
 
     /**
      * Writes an EPUB to [out]. Throws IllegalArgumentException when the page holds no readable text.
@@ -132,7 +133,7 @@ object HtmlBookConverter {
             body = TRAILING_OPEN_DIV.replace(body, "")
             body = LINE_BREAK.replace(body, "\n")
             if (plainText(body).length < 2) return
-            out.add(Chapter(title.ifBlank { "Chapter ${out.size + 1}" }, body))
+            out.add(Chapter(title.ifBlank { "Chapter ${out.size + 1}" }, body, named = title.isNotBlank()))
         }
 
         if (headings.isEmpty()) {
@@ -182,7 +183,7 @@ object HtmlBookConverter {
                 entry(
                     "OEBPS/$id.xhtml",
                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\n" +
-                        "<head><title>${xml(ch.title)}</title></head>\n<body>\n<h1>${xml(ch.title)}</h1>\n" +
+                        "<head><title>${xml(ch.title)}</title></head>\n<body>\n${if (ch.named) "<h1>${xml(ch.title)}</h1>\n" else ""}" +
                         ch.html + "\n</body>\n</html>\n"
                 )
             }

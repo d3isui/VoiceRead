@@ -17,8 +17,8 @@ android {
         applicationId = "com.voiceread.app.en"
         minSdk = 29
         targetSdk = 35
-        versionCode = 26
-        versionName = "1.0.0-alpha6-en21"
+        versionCode = 27
+        versionName = "1.0.0-alpha6-en22"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -116,6 +116,8 @@ dependencies {
 
     implementation("androidx.media:media:1.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // English fork: reads the text of PDF books (Apache 2.0)
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     testImplementation("junit:junit:4.13.2")
     // English fork: draws the real screens in every theme during the unit tests
     testImplementation("org.robolectric:robolectric:4.14.1")

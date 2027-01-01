@@ -400,7 +400,7 @@ fun BookshelfScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Import a local EPUB or TXT book. Chapters and characters are detected automatically and matched to the voices you've saved.",
+                        text = "Add a book from your phone: EPUB, PDF, Kindle (MOBI, AZW3) without copy protection, FB2, Word, RTF, HTML or plain text. Chapters and characters are found automatically and matched to the voices you've saved.",
                         color = colors.textSecondary,
                         fontSize = 13.5.sp,
                         lineHeight = 21.sp
