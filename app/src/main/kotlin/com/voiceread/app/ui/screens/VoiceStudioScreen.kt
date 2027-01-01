@@ -186,7 +186,7 @@ fun VoiceStudioScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     // short enough to stay on one line each, on a narrow phone with large text
-                    val modes = listOf("Phone audio", "Microphone", "Import file")
+                    val modes = listOf("From phone", "Microphone", "From file")
                     modes.forEachIndexed { idx, label ->
                         val active = pagerState.currentPage == idx
                         Surface(

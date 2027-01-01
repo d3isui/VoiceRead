@@ -738,29 +738,138 @@ fun ReaderScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("Display & reading language", color = colors.textPrimary, fontFamily = themeStyle.display, fontSize = displaySize(17.sp), fontWeight = FontWeight.Bold)
-                AppearanceRow(appearance) {
-                    showTuneSheet = false
-                    showAppearanceSheet = true
-                }
-                DarkModePicker(appearance.darkMode) { onChangeAppearance(appearance.copy(darkMode = it)) }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                // English fork: what is changed most while listening comes first
+                Text("Listening", color = colors.textPrimary, fontFamily = themeStyle.display, fontSize = displaySize(17.sp), fontWeight = FontWeight.Bold)
+                // English fork: any speed by slider, the usual ones by a tap
+                val sliderColors = SliderDefaults.colors(
+                    thumbColor = colors.accent,
+                    activeTrackColor = colors.accent,
+                    inactiveTrackColor = colors.surfaceElevated,
+                    activeTickColor = Color.Transparent,
+                    inactiveTickColor = Color.Transparent
+                )
+                Text(
+                    "Reading speed · ${String.format(java.util.Locale.US, "%.2f", playback.playbackSpeed).trimEnd('0').trimEnd('.')}x",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = playback.playbackSpeed.coerceIn(TtsPlaybackController.MIN_SPEED, TtsPlaybackController.MAX_SPEED),
+                    onValueChange = { v -> onChangeSpeed(kotlin.math.round(v * 20f) / 20f) },
+                    valueRange = TtsPlaybackController.MIN_SPEED..TtsPlaybackController.MAX_SPEED,
+                    steps = 39,
+                    colors = sliderColors,
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Text size (${fontSizeSp.toInt()}sp)", color = colors.textPrimary, fontSize = 14.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    TtsPlaybackController.SUPPORTED_SPEEDS.forEach { spd ->
+                        val sel = kotlin.math.abs(playback.playbackSpeed - spd) < 0.03f
+                        val spdLabel = if (spd == 1.0f) "1.0x" else if (spd == 2.0f) "2.0x" else "${spd}x"
                         Surface(
-                            shape = themeShape(12.dp),
-                            color = colors.surfaceElevated,
-                            modifier = Modifier.clickable { fontSizeSp = (fontSizeSp - 1.5f).coerceAtLeast(14f) }
-                        ) { Text(" A- ", modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), color = colors.textPrimary) }
+                            shape = themeShape(14.dp),
+                            color = if (sel) colors.accent else colors.surfaceElevated,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onChangeSpeed(spd) }
+                        ) {
+                            Text(
+                                text = spdLabel,
+                                color = if (sel) colors.onAccent else colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.padding(vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
+                // English fork: sleep timer
+                Text(
+                    text = when {
+                        playback.sleepAtChapterEnd -> "Sleep timer · stops at the end of this chapter"
+                        playback.sleepMinutesLeft > 0 -> "Sleep timer · stops in ${playback.sleepMinutesLeft} min"
+                        else -> "Sleep timer · stop reading after"
+                    },
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    val sleepChoices = listOf(
+                        0 to "Off", 15 to "15m", 30 to "30m", 60 to "1h",
+                        TtsPlaybackController.SLEEP_AT_CHAPTER_END to "Chapter"
+                    )
+                    // while it counts down, the shortest choice that still covers the time left is the lit one
+                    val lit = when {
+                        playback.sleepAtChapterEnd -> TtsPlaybackController.SLEEP_AT_CHAPTER_END
+                        playback.sleepMinutesLeft <= 0 -> 0
+                        else -> sleepChoices.map { it.first }.filter { it >= playback.sleepMinutesLeft }.minOrNull() ?: 60
+                    }
+                    sleepChoices.forEach { (minutes, label) ->
+                        val sel = minutes == lit
                         Surface(
-                            shape = themeShape(12.dp),
-                            color = colors.surfaceElevated,
-                            modifier = Modifier.clickable { fontSizeSp = (fontSizeSp + 1.5f).coerceAtMost(26f) }
-                        ) { Text(" A+ ", modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), color = colors.textPrimary) }
+                            shape = themeShape(14.dp),
+                            color = if (sel) colors.accent else colors.surfaceElevated,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onSetSleepTimer(minutes) }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (sel) colors.onAccent else colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.padding(vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
+                // English fork: expression. The setting is sent when the finger lifts, because the
+                // line being read is made again at the new setting.
+                var expressionShown by remember(playback.expression) { mutableFloatStateOf(playback.expression.toFloat()) }
+                Text(
+                    "Expression · ${com.voiceread.book.Expression.label(expressionShown.toInt())}",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+                Slider(
+                    value = expressionShown,
+                    onValueChange = { expressionShown = it },
+                    onValueChangeFinished = { onChangeExpression(com.voiceread.book.Expression.level(expressionShown.toInt())) },
+                    valueRange = 0f..100f,
+                    steps = 9,
+                    colors = sliderColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "Calmer and steadier to the left, livelier to the right; at the far right a voice can stumble. " +
+                        "It changes lines made from now on, by the Qwen engine on the phone or by the PC.",
+                    color = colors.textSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
+                Text("Sound profile (applies immediately)", color = colors.textSecondary, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    DspPreset.entries.forEach { preset ->
+                        val sel = playback.dspPresetId == preset.id
+                        Surface(
+                            shape = themeShape(14.dp),
+                            color = if (sel) colors.accent else colors.surfaceElevated,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onChangeDspPreset(preset.id) }
+                        ) {
+                            Text(
+                                text = preset.displayName,
+                                color = if (sel) colors.onAccent else colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 9.dp)
+                            )
+                        }
                     }
                 }
                 if (downloadedEngines.isNotEmpty()) {
@@ -816,138 +925,32 @@ fun ReaderScreen(
                         }
                     }
                 }
-                // English fork: any speed by slider, the usual ones by a tap
-                val sliderColors = SliderDefaults.colors(
-                    thumbColor = colors.accent,
-                    activeTrackColor = colors.accent,
-                    inactiveTrackColor = colors.surfaceElevated,
-                    activeTickColor = Color.Transparent,
-                    inactiveTickColor = Color.Transparent
-                )
-                Text(
-                    "Reading speed · ${String.format(java.util.Locale.US, "%.2f", playback.playbackSpeed).trimEnd('0').trimEnd('.')}x",
-                    color = colors.textSecondary,
-                    fontSize = 12.sp
-                )
-                Slider(
-                    value = playback.playbackSpeed.coerceIn(TtsPlaybackController.MIN_SPEED, TtsPlaybackController.MAX_SPEED),
-                    onValueChange = { v -> onChangeSpeed(kotlin.math.round(v * 20f) / 20f) },
-                    valueRange = TtsPlaybackController.MIN_SPEED..TtsPlaybackController.MAX_SPEED,
-                    steps = 39,
-                    colors = sliderColors,
+                Text("Display", color = colors.textPrimary, fontFamily = themeStyle.display, fontSize = displaySize(17.sp), fontWeight = FontWeight.Bold)
+                AppearanceRow(appearance) {
+                    showTuneSheet = false
+                    showAppearanceSheet = true
+                }
+                DarkModePicker(appearance.darkMode) { onChangeAppearance(appearance.copy(darkMode = it)) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    TtsPlaybackController.SUPPORTED_SPEEDS.forEach { spd ->
-                        val sel = kotlin.math.abs(playback.playbackSpeed - spd) < 0.03f
-                        val spdLabel = if (spd == 1.0f) "1.0x" else if (spd == 2.0f) "2.0x" else "${spd}x"
+                ) {
+                    Text("Text size (${fontSizeSp.toInt()}sp)", color = colors.textPrimary, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Surface(
-                            shape = themeShape(14.dp),
-                            color = if (sel) colors.accent else colors.surfaceElevated,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onChangeSpeed(spd) }
-                        ) {
-                            Text(
-                                text = spdLabel,
-                                color = if (sel) colors.onAccent else colors.textPrimary,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                modifier = Modifier.padding(vertical = 9.dp)
-                            )
-                        }
+                            shape = themeShape(12.dp),
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.clickable { fontSizeSp = (fontSizeSp - 1.5f).coerceAtLeast(14f) }
+                        ) { Text(" A- ", modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), color = colors.textPrimary) }
+                        Surface(
+                            shape = themeShape(12.dp),
+                            color = colors.surfaceElevated,
+                            modifier = Modifier.clickable { fontSizeSp = (fontSizeSp + 1.5f).coerceAtMost(26f) }
+                        ) { Text(" A+ ", modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), color = colors.textPrimary) }
                     }
                 }
-                // English fork: expression. The setting is sent when the finger lifts, because the
-                // line being read is made again at the new setting.
-                var expressionShown by remember(playback.expression) { mutableFloatStateOf(playback.expression.toFloat()) }
-                Text(
-                    "Expression · ${com.voiceread.book.Expression.label(expressionShown.toInt())}",
-                    color = colors.textSecondary,
-                    fontSize = 12.sp
-                )
-                Slider(
-                    value = expressionShown,
-                    onValueChange = { expressionShown = it },
-                    onValueChangeFinished = { onChangeExpression(com.voiceread.book.Expression.level(expressionShown.toInt())) },
-                    valueRange = 0f..100f,
-                    steps = 9,
-                    colors = sliderColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    "Calmer and steadier to the left, livelier to the right; at the far right a voice can stumble. " +
-                        "It changes lines made from now on, by the Qwen engine on the phone or by the PC.",
-                    color = colors.textSecondary,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp
-                )
-                // English fork: sleep timer
-                Text(
-                    text = when {
-                        playback.sleepAtChapterEnd -> "Sleep timer · stops at the end of this chapter"
-                        playback.sleepMinutesLeft > 0 -> "Sleep timer · stops in ${playback.sleepMinutesLeft} min"
-                        else -> "Sleep timer"
-                    },
-                    color = colors.textSecondary,
-                    fontSize = 12.sp
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    val sleepChoices = listOf(
-                        0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "1 hour",
-                        TtsPlaybackController.SLEEP_AT_CHAPTER_END to "Chapter"
-                    )
-                    // while it counts down, the shortest choice that still covers the time left is the lit one
-                    val lit = when {
-                        playback.sleepAtChapterEnd -> TtsPlaybackController.SLEEP_AT_CHAPTER_END
-                        playback.sleepMinutesLeft <= 0 -> 0
-                        else -> sleepChoices.map { it.first }.filter { it >= playback.sleepMinutesLeft }.minOrNull() ?: 60
-                    }
-                    sleepChoices.forEach { (minutes, label) ->
-                        val sel = minutes == lit
-                        Surface(
-                            shape = themeShape(14.dp),
-                            color = if (sel) colors.accent else colors.surfaceElevated,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onSetSleepTimer(minutes) }
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (sel) colors.onAccent else colors.textPrimary,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                modifier = Modifier.padding(vertical = 9.dp)
-                            )
-                        }
-                    }
-                }
-                Text("Sound profile (applies immediately)", color = colors.textSecondary, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    DspPreset.entries.forEach { preset ->
-                        val sel = playback.dspPresetId == preset.id
-                        Surface(
-                            shape = themeShape(14.dp),
-                            color = if (sel) colors.accent else colors.surfaceElevated,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onChangeDspPreset(preset.id) }
-                        ) {
-                            Text(
-                                text = preset.displayName,
-                                color = if (sel) colors.onAccent else colors.textPrimary,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 9.dp)
-                            )
-                        }
-                    }
-                }
+                Text("Language and pronunciation", color = colors.textPrimary, fontFamily = themeStyle.display, fontSize = displaySize(17.sp), fontWeight = FontWeight.Bold)
                 Text("Reading language", color = colors.textSecondary, fontSize = 12.sp)
                 val langs = listOf(
                     "auto" to "Auto", "chinese" to "Chinese", "english" to "English",
