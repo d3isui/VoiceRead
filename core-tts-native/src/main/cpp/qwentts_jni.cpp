@@ -62,6 +62,26 @@ static CpuLayout read_cpu_layout() {
         }
         fclose(f);
     }
+    // English fork: where the clock speeds cannot be read (some phones keep them from apps), the
+    // kernel's own rating of each core does instead: 1024 for the fastest, less for the rest. It
+    // is turned into a speed of the same kind so that the rules below hold for both.
+    if (l.valid == 0) {
+        for (int i = 0; i < 32; ++i) {
+            char path[96];
+            snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+            FILE * f = fopen(path, "r");
+            if (!f) continue;
+            long capacity = 0;
+            if (fscanf(f, "%ld", &capacity) == 1 && capacity > 0) {
+                long khz = capacity * 3200;
+                l.freqs[i] = khz;
+                if (l.min_freq == 0 || khz < l.min_freq) l.min_freq = khz;
+                if (khz > l.max_freq) l.max_freq = khz;
+                l.valid++;
+            }
+            fclose(f);
+        }
+    }
     return l;
 }
 

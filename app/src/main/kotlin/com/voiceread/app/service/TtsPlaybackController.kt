@@ -238,6 +238,10 @@ class TtsPlaybackController(
         stopAsListener = { stopPlaybackOnly() }
     )
     private var sleepJob: Job? = null
+
+    // English fork: what has been learned of each engine's pace, for holding a line back until it can play through
+    private val holdbacks = java.util.concurrent.ConcurrentHashMap<String, LineHoldback>()
+    private fun holdbackFor(tier: String): LineHoldback = holdbacks.getOrPut(tier) { LineHoldback() }
     private var bindDeferred: CompletableDeferred<ITtsDaemon?>? = null
     private var playbackJob: Job? = null
     private var precacheJob: Job? = null
@@ -785,8 +789,8 @@ class TtsPlaybackController(
                 var lastTakenSeen = -1L
                 var takenSeenAt = 0L
                 fun keepTrackFed() {
+                    // (also while the next line is being held back: the output stays awake through the wait)
                     val track = audioTrack ?: return
-                    if (isPrebuffering) return
                     runCatching {
                         val taken = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
                         val ahead = timeline.written - taken
@@ -821,10 +825,18 @@ class TtsPlaybackController(
                     }
                     when (pkt) {
                         is PlaybackPacket.LineStarted -> {
-                            val needPrebuf = isFirstLine && !pkt.fromCache && pkt.prebufferSamples > 0
+                            // English fork: any line may be held back, not only the first: as much of
+                            // it as a slow engine needs ready for it to play through (LineHoldback)
+                            val needPrebuf = !pkt.fromCache && pkt.prebufferSamples > 0
                             val isOpeningLine = isFirstLine
                             isFirstLine = false
-                            if (needPrebuf) {
+                            if (needPrebuf && !isOpeningLine) {
+                                if (isPrebuffering) flushPrebuffer()
+                                isPrebuffering = true
+                                prebufTarget = pkt.prebufferSamples
+                                // the line before is still being heard: the highlight stays with it
+                                timeline.lineStarted(pkt)
+                            } else if (needPrebuf) {
                                 isPrebuffering = true
                                 prebufTarget = pkt.prebufferSamples
                                 _state.value = _state.value.copy(
@@ -874,6 +886,7 @@ class TtsPlaybackController(
                 // the chapter is over when its last word has been heard, not when it has been queued
                 if (isActive) playOut()
                 outputDelayMs()?.let { PerfLog.add("Sound output: about $it ms from the app to the ear") }
+                holdbacks.values.firstNotNullOfOrNull { it.describe() }?.let { PerfLog.add(it) }
                 follower.cancel()
             }
 
@@ -1005,7 +1018,9 @@ class TtsPlaybackController(
                             voiceName = assigned.customName,
                             colorHex = charEntity?.colorHex ?: 0xFF0A6655,
                             fromCache = false,
-                            prebufferSamples = prebufTargetSamples
+                            prebufferSamples = (
+                                holdbackFor(tierTag).seconds(cacheKey.text.length, trackSpeed, unknown = prebufSec) * activeSr
+                                ).toInt().coerceAtMost(prebufTargetSamples.coerceAtLeast(activeSr * 45))
                         )
                     )
 
@@ -1068,6 +1083,13 @@ class TtsPlaybackController(
                         lineDone.complete(-3 to (t.message ?: "Synthesis error"))
                     }
                     val (status, errMsg) = lineDone.await()
+                    if (status == 0) {
+                        holdbackFor(tierTag).learned(
+                            letters = cacheKey.text.length,
+                            speechSeconds = totalSamples(lineAccum).toFloat() / activeSr,
+                            workSeconds = (SystemClock.elapsedRealtime() - synthStartMs - waitedForPlaybackMs.get()) / 1000f
+                        )
+                    }
                     PerfLog.addLine(
                         label = "Line ${line.lineOrder + 1}",
                         chars = line.text.length,
