@@ -857,6 +857,8 @@ static bool start_servers() {
     if (web) {
         args.insert(args.end(), { "--web-root", "web" });
     }
+    // book jobs: whole books a phone hands over to be made while it is away, kept in "jobs" here
+    args.insert(args.end(), { "--jobs-dir", "jobs" });
 
     plat::SpawnOptions speech_opt;
     speech_opt.output            = "server.log";

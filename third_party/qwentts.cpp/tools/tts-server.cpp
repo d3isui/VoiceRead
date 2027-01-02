@@ -136,6 +136,8 @@ static void print_usage(const char * prog) {
             "  --director-port <n>     Pass POST /v1/chat/completions to a language model server (llama-server)\n"
             "                          on 127.0.0.1:<n>; its bearer token, if it wants one, comes from the\n"
             "                          TTS_DIRECTOR_KEY environment variable\n"
+            "  --jobs-dir <dir>        Take book jobs (POST /v1/jobs): whole books handed over to be made\n"
+            "                          unattended and collected later. Their text and sound are kept in <dir>.\n"
             "  --lang <name>           Language label when a request omits one (default: auto)\n"
             "  --max-batch <n>         Concurrent requests batched on the GPU (default: 1)\n"
             "  --no-fa                 Disable flash attention\n"
@@ -197,6 +199,8 @@ int main(int argc, char ** argv) {
             cfg.web_root = argv[++i];
         } else if (!std::strcmp(arg, "--director-port") && i + 1 < argc) {
             cfg.director_port = atoi(argv[++i]);
+        } else if (!std::strcmp(arg, "--jobs-dir") && i + 1 < argc) {
+            cfg.jobs_dir = argv[++i];
         } else if (!std::strcmp(arg, "--lang") && i + 1 < argc) {
             lang = argv[++i];
         } else if (!std::strcmp(arg, "--no-fa")) {

@@ -17,6 +17,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.voiceread.companion.CompanionClient
 import com.voiceread.app.data.BookCharacterEntity
 import com.voiceread.app.data.VoiceProfileEntity
 import com.voiceread.book.Expression
@@ -133,6 +134,8 @@ class TtsPlaybackController(
 
     companion object {
         private const val TAG = "VoiceReadPlayback"
+        /** English fork: a line longer than this is not handed to the PC as part of a book job (the PC refuses very long lines). */
+        private const val MAX_HANDOFF_LINE_CHARS = 4000
         private const val PREFS_NAME = "voiceread_playback_prefs"
         private const val KEY_SPEED = "playback_speed"
         private const val KEY_DSP_PRESET = "dsp_preset_id"
@@ -1414,6 +1417,65 @@ class TtsPlaybackController(
             }
         }
         return CacheRun(false, "")
+    }
+
+    /** English fork: one line of a chapter as "Hand the book to the PC" needs it. */
+    class PcHandoffLine(
+        /** Where the line's sound belongs in the audio cache. */
+        val key: LineAudioKey,
+        val voiceName: String,
+        val voiceWav: File,
+        val voiceTranscript: String,
+        /** What a live line would ask of the PC. */
+        val request: CompanionClient.JobLine
+    )
+
+    /**
+     * English fork: the lines of one chapter the PC still has to make for "Hand the book to the PC"
+     * (see [PcBookHandoff]): each with its place in the audio cache and the very request a live PC
+     * line sends, so the sound the PC makes by itself is the sound it would have made live. Lines
+     * already cached, empty lines and lines whose voice has no recording are left out. Null when
+     * the PC companion is not the engine in use.
+     */
+    fun pcHandoffLines(
+        bookId: String,
+        chapterIndex: Int,
+        lines: List<ScriptLine>,
+        characters: List<BookCharacterEntity>,
+        voices: List<VoiceProfileEntity>
+    ): List<PcHandoffLine>? {
+        if (modelManager.resolveEffectiveTtsEngineId() != ModelDownloadManager.PACK_TTS_PC) return null
+        val voiceMap = voices.associateBy { it.id }
+        val charMap = characters.associateBy { it.characterId }
+        val fallbackVoice = voices.firstOrNull { it.cleanWavPath.isNotBlank() && File(it.cleanWavPath).isFile } ?: return emptyList()
+        val tierTag = modelManager.activeTtsTierTag()
+        val modelVersion = modelManager.activeModelVersionTag()
+        val speedBucket = ChapterAudioCacheManager.formatSpeedBucket(1.0f)
+        val langOverride = _state.value.languageOverride
+        val useTranscript = perfSettings.state.value.useTranscript
+        val temperature = Expression.temperature(_state.value.expression)
+        return lines.mapNotNull { line ->
+            val assigned = resolveVoiceForLine(false, charMap[line.characterId], voiceMap, fallbackVoice) ?: fallbackVoice
+            val key = buildLineKey(bookId, chapterIndex, tierTag, modelVersion, speedBucket, assigned.id, line, langOverride)
+            if (key.text.isBlank() || key.text.length > MAX_HANDOFF_LINE_CHARS || audioCache.isCached(key)) return@mapNotNull null
+            val wav = File(assigned.cleanWavPath).takeIf { assigned.cleanWavPath.isNotBlank() && it.isFile } ?: return@mapNotNull null
+            val transcript = if (useTranscript) assigned.refText else ""
+            val voiceName = CompanionClient.voiceName(wav.absolutePath, wav.length(), wav.lastModified(), transcript)
+            PcHandoffLine(
+                key = key,
+                voiceName = voiceName,
+                voiceWav = wav,
+                voiceTranscript = transcript,
+                request = CompanionClient.JobLine(
+                    text = key.text,
+                    voice = voiceName,
+                    language = key.lang,
+                    maxNewTokens = SentenceSplitter.estimateMaxTokens(key.text),
+                    repetitionPenalty = if (transcript.isNotBlank()) 1.5f else 1.25f,
+                    temperature = temperature
+                )
+            )
+        }
     }
 
     /**

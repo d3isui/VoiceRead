@@ -148,6 +148,9 @@ struct server_config {
     // so that program never has to listen beyond this machine.
     int         director_port = 0;
     std::string director_key;  // bearer token that program asks for, if any
+    // Folder for book jobs (see tts-jobs.h): whole books handed over to be made
+    // unattended and collected later. Empty = the job routes answer 501.
+    std::string jobs_dir;
 };
 
 // True for loopback, private and link-local addresses, in the textual form
@@ -435,23 +438,17 @@ static void tts_json_error(httplib::Response & res, int status, const char * typ
 }
 
 // Parse the OAI body into req. Returns false and fills err on bad input.
-static bool tts_parse_request(const std::string & body, tts_request & req, std::string & err) {
-    yyjson_doc * doc = yyjson_read(body.c_str(), body.size(), 0);
-    if (!doc) {
-        err = "request body is not valid JSON";
-        return false;
-    }
-    yyjson_val * root = yyjson_doc_get_root(doc);
+// Reads one speech request from a JSON object that is already parsed (the whole body of
+// POST /v1/audio/speech, or one line of a book job).
+static bool tts_parse_request_obj(yyjson_val * root, tts_request & req, std::string & err) {
     if (!yyjson_is_obj(root)) {
-        err = "request body must be a JSON object";
-        yyjson_doc_free(doc);
+        err = "a speech request must be a JSON object";
         return false;
     }
 
     yyjson_val * input = yyjson_obj_get(root, "input");
     if (!yyjson_is_str(input) || yyjson_get_len(input) == 0) {
         err = "'input' must be a non-empty string";
-        yyjson_doc_free(doc);
         return false;
     }
     req.input = yyjson_get_str(input);
@@ -525,8 +522,6 @@ static bool tts_parse_request(const std::string & body, tts_request & req, std::
     req.top_k           = (int) top_k;
     req.subtalker_top_k = (int) sub_top_k;
 
-    yyjson_doc_free(doc);
-
     if (!ok) {
         return false;
     }
@@ -537,9 +532,38 @@ static bool tts_parse_request(const std::string & body, tts_request & req, std::
     return true;
 }
 
+static bool tts_parse_request(const std::string & body, tts_request & req, std::string & err) {
+    yyjson_doc * doc = yyjson_read(body.c_str(), body.size(), 0);
+    if (!doc) {
+        err = "request body is not valid JSON";
+        return false;
+    }
+    yyjson_val * root = yyjson_doc_get_root(doc);
+    if (!yyjson_is_obj(root)) {
+        err = "request body must be a JSON object";
+        yyjson_doc_free(doc);
+        return false;
+    }
+    const bool ok = tts_parse_request_obj(root, req, err);
+    yyjson_doc_free(doc);
+    return ok;
+}
+
 // Map an ABI status to an HTTP code. The two ABIs share numeric values:
 // -1 invalid params, -2 mode/instruct invalid -> client error ; the rest
 // are server side failures.
+// How many speech requests from a listener are being made right now. A book job (tts-jobs.h)
+// does not start its next line while this is above zero, so reading along is not held up by a
+// book being made in the background.
+static std::atomic<int> g_tts_live_speech{ 0 };
+
+struct tts_live_speech {
+    tts_live_speech() { g_tts_live_speech.fetch_add(1, std::memory_order_acq_rel); }
+    ~tts_live_speech() { g_tts_live_speech.fetch_sub(1, std::memory_order_acq_rel); }
+    tts_live_speech(const tts_live_speech &)             = delete;
+    tts_live_speech & operator=(const tts_live_speech &) = delete;
+};
+
 static int tts_status_to_http(int rc) {
     if (rc == 0) {
         return 200;
@@ -570,7 +594,11 @@ static void tts_handle_speech(const tts_backend & be, const httplib::Request & h
             return true;
         };
         std::string synth_err;
-        int         rc = be.synthesize(req, sink, synth_err);
+        int         rc;
+        {
+            tts_live_speech live;
+            rc = be.synthesize(req, sink, synth_err);
+        }
         if (rc != 0) {
             tts_json_error(res, tts_status_to_http(rc), "server_error",
                            synth_err.empty() ? "synthesis failed" : synth_err.c_str());
@@ -620,8 +648,12 @@ static void tts_handle_speech(const tts_backend & be, const httplib::Request & h
             st->cv.notify_all();
             return true;
         };
-        std::string                 synth_err;
-        int                         rc = be.synthesize(req, push, synth_err);
+        std::string synth_err;
+        int         rc;
+        {
+            tts_live_speech live;
+            rc = be.synthesize(req, push, synth_err);
+        }
         std::lock_guard<std::mutex> lk(st->mu);
         st->rc   = rc;
         st->err  = synth_err;
@@ -895,6 +927,8 @@ static void tts_handle_health(const httplib::Request &, httplib::Response & res)
     res.set_content("{\"status\":\"ok\"}", "application/json");
 }
 
+#include "tts-jobs.h"
+
 static int tts_server_run(const tts_backend & be, const server_config & cfg) {
     httplib::Server svr;
     g_svr = &svr;
@@ -1020,6 +1054,10 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
              [&cfg](const httplib::Request & req, httplib::Response & res) { tts_handle_director(cfg, req, res); });
     svr.Get("/health", tts_handle_health);
 
+    tts_jobs jobs;
+    tts_jobs_start(jobs, be, cfg.jobs_dir);
+    tts_jobs_routes(svr, jobs, be);
+
     signal(SIGINT, tts_on_signal);
     signal(SIGTERM, tts_on_signal);
 
@@ -1033,6 +1071,9 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
     if (cfg.director_port > 0) {
         qt_log(QT_LOG_INFO, "[Server] director requests go to 127.0.0.1:%d", cfg.director_port);
     }
+    if (!cfg.jobs_dir.empty()) {
+        qt_log(QT_LOG_INFO, "[Server] book jobs kept in %s", cfg.jobs_dir.c_str());
+    }
     if (cfg.api_key.empty() && !tts_addr_is_local(cfg.host)) {
         qt_log(QT_LOG_WARN, cfg.lan_only
                    ? "[Server] no pairing code: every device on the local network can use this server"
@@ -1045,6 +1086,7 @@ static int tts_server_run(const tts_backend & be, const server_config & cfg) {
         discovery_thread = std::thread(tts_discovery_loop, cfg, tts_discovery_reply(cfg, be), &discovery_stop);
     }
     const bool listened = svr.listen(cfg.host.c_str(), cfg.port);
+    tts_jobs_stop(jobs);
     discovery_stop.store(true, std::memory_order_release);
     if (discovery_thread.joinable()) {
         discovery_thread.join();

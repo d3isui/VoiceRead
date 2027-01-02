@@ -18,6 +18,8 @@ class VoiceReadApp : Application() {
     lateinit var audioCache: ChapterAudioCacheManager
         private set
     lateinit var playbackController: TtsPlaybackController
+    /** English fork: books handed to the PC to make by itself, and collected later. */
+    lateinit var pcHandoff: com.voiceread.app.service.PcBookHandoff
         private set
     lateinit var directorRunner: com.voiceread.app.service.DirectorRunner
         private set
@@ -54,5 +56,6 @@ class VoiceReadApp : Application() {
                 }
             }
         )
+        pcHandoff = com.voiceread.app.service.PcBookHandoff(this, playbackController, audioCache)
     }
 }

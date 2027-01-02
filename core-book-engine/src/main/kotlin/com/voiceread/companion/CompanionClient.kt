@@ -30,6 +30,33 @@ class CompanionClient(address: String, private val pairingCode: String) {
     /** The server no longer knows this voice (it was restarted): register it again and retry. */
     class UnknownVoiceException(message: String) : Exception(message)
 
+    /** The PC has no book job by that id: it was deleted there, or the PC's jobs folder was emptied. */
+    class UnknownJobException(message: String) : CompanionException(message)
+
+    /** One line of a book job: what the PC is to say and how, as a live request would ask it. */
+    class JobLine(
+        val text: String,
+        val voice: String,
+        val language: String,
+        val maxNewTokens: Int,
+        val repetitionPenalty: Float,
+        val temperature: Float
+    )
+
+    /** How far a book job has got. Lines are made in order, so lines 0 until [made] are final. */
+    class JobStatus(
+        val total: Int,
+        val made: Int,
+        val failed: Int,
+        /** True once the PC has been told it has every line. */
+        val sealed: Boolean,
+        /** "working", "waiting" (for more lines), "finished" or "stopped" (see [problem]). */
+        val state: String,
+        val problem: String
+    ) {
+        val finished: Boolean get() = state == "finished"
+    }
+
     val host: String
     val port: Int
     val baseUrl: String
@@ -204,11 +231,135 @@ class CompanionClient(address: String, private val pairingCode: String) {
 
     /** Uploads a 24 kHz reference clip. With [refText] the PC clones from the clip and its words. */
     fun registerVoice(name: String, wavBytes: ByteArray, refText: String) {
+        request("/v1/audio/voices", "POST", voiceJson(name, wavBytes, refText), 8_000, 180_000)
+    }
+
+    private fun voiceJson(name: String, wavBytes: ByteArray, refText: String): String {
         val json = StringBuilder(wavBytes.size * 4 / 3 + 256)
         json.append("{\"name\":\"").append(escape(name)).append('"')
         if (refText.isNotBlank()) json.append(",\"ref_text\":\"").append(escape(refText.trim())).append('"')
         json.append(",\"wav_b64\":\"").append(Base64.getEncoder().encodeToString(wavBytes)).append("\"}")
-        request("/v1/audio/voices", "POST", json.toString(), 8_000, 180_000)
+        return json.toString()
+    }
+
+    // ---- Book jobs: a whole book handed to the PC to make by itself, collected later ----
+
+    /** Starts an empty book job on the PC and returns its id. Only someone holding the id can use the job. */
+    fun createJob(title: String): String {
+        val raw = try {
+            request("/v1/jobs", "POST", "{\"title\":\"${escape(title.take(200))}\"}", 8_000, 20_000)
+        } catch (e: UnreachableException) {
+            throw e
+        } catch (e: CompanionException) {
+            // a companion from before book jobs has no such address (404), and one started without a jobs folder says so (501)
+            if (e.message.orEmpty().contains("(404)") || e.message.orEmpty().contains("(501)")) {
+                throw CompanionException("This PC companion does not take book jobs yet. Update the companion on the PC.")
+            }
+            throw e
+        }
+        val answer = MiniJson.parse(raw)
+        val id = (answer as? Map<*, *>)?.get("id") as? String
+        if (id == null || !JOB_ID.matches(id)) throw CompanionException("The PC companion did not start a book job. It may need updating.")
+        return id
+    }
+
+    /** Gives the job a voice its lines use. The PC keeps it with the job, so a restarted PC still has it. */
+    fun addJobVoice(jobId: String, name: String, wavBytes: ByteArray, refText: String) {
+        request("/v1/jobs/${jobPath(jobId)}/voices", "POST", voiceJson(name, wavBytes, refText), 8_000, 180_000)
+    }
+
+    /**
+     * Adds lines to the job. [at] is how many lines the job holds before these: sending the same
+     * batch twice is harmless, and a batch out of step is refused, so line numbers cannot drift.
+     * [last] tells the PC it now has every line.
+     */
+    fun addJobLines(jobId: String, at: Int, lines: List<JobLine>, last: Boolean): JobStatus {
+        val json = StringBuilder(lines.sumOf { it.text.length + 160 } + 64)
+        json.append("{\"at\":").append(at).append(",\"last\":").append(last).append(",\"lines\":[")
+        lines.forEachIndexed { i, line ->
+            if (i > 0) json.append(',')
+            json.append("{\"input\":\"").append(escape(line.text)).append("\",\"voice\":\"").append(escape(line.voice)).append('"')
+            if (line.language.isNotBlank() && line.language != "auto") json.append(",\"language\":\"").append(escape(line.language)).append('"')
+            if (line.maxNewTokens > 0) json.append(",\"max_new_tokens\":").append(line.maxNewTokens)
+            if (line.repetitionPenalty > 0f) json.append(",\"repetition_penalty\":").append(line.repetitionPenalty.toString())
+            if (line.temperature > 0f) json.append(",\"temperature\":").append(line.temperature.toString())
+            json.append('}')
+        }
+        json.append("]}")
+        return jobStatusFrom(request("/v1/jobs/${jobPath(jobId)}/lines", "POST", json.toString(), 8_000, 60_000))
+    }
+
+    fun jobStatus(jobId: String): JobStatus = jobStatusFrom(request("/v1/jobs/${jobPath(jobId)}", "GET", null, 5_000, 20_000))
+
+    /** Tells the PC to carry on with a job that stopped over a problem. */
+    fun resumeJob(jobId: String): JobStatus = jobStatusFrom(request("/v1/jobs/${jobPath(jobId)}/resume", "POST", "{}", 5_000, 20_000))
+
+    /** Deletes the job and everything the PC kept for it. A job that is already gone counts as deleted. */
+    fun deleteJob(jobId: String) {
+        try {
+            request("/v1/jobs/${jobPath(jobId)}", "DELETE", null, 5_000, 20_000)
+        } catch (_: UnknownJobException) {
+        }
+    }
+
+    /**
+     * Fetches finished lines of a job, starting at line [from]: one answer holds several lines (about
+     * 8 MB of sound at most), so call again from the next number until it returns 0. [onLine] gets
+     * each line's number and its sound (mono float, 24 kHz), or null for a line the PC could not make.
+     * Returns how many lines came.
+     */
+    fun jobAudio(jobId: String, from: Int, onLine: (index: Int, pcm: FloatArray?) -> Unit): Int {
+        val blob = requestBytes("/v1/jobs/${jobPath(jobId)}/audio?from=$from", "GET", null, 8_000, 120_000)
+        var pos = 0
+        var count = 0
+        fun u32(at: Int): Long =
+            (blob[at].toLong() and 0xFF) or ((blob[at + 1].toLong() and 0xFF) shl 8) or
+                ((blob[at + 2].toLong() and 0xFF) shl 16) or ((blob[at + 3].toLong() and 0xFF) shl 24)
+        while (pos + 12 <= blob.size) {
+            val index = u32(pos)
+            val flag = u32(pos + 4)
+            val bytes = u32(pos + 8)
+            pos += 12
+            if (index != (from + count).toLong() || bytes > (blob.size - pos).toLong() || bytes % 2L != 0L) {
+                throw CompanionException("The PC companion sent book audio this app cannot read. It may need updating.")
+            }
+            val n = bytes.toInt()
+            if (flag == 1L && n > 0) {
+                val samples = FloatArray(n / 2)
+                var i = 0
+                while (i < n) {
+                    val v = (blob[pos + i].toInt() and 0xFF) or (blob[pos + i + 1].toInt() shl 8)
+                    samples[i / 2] = v.toShort() / 32768f
+                    i += 2
+                }
+                onLine(index.toInt(), samples)
+            } else {
+                onLine(index.toInt(), null)
+            }
+            pos += n
+            count++
+        }
+        if (pos != blob.size) throw CompanionException("The PC companion sent book audio that was cut short.")
+        return count
+    }
+
+    private fun jobPath(jobId: String): String {
+        // the id goes into the address, so it has to be exactly what the PC hands out
+        if (!JOB_ID.matches(jobId)) throw UnknownJobException("That is not a book job of this PC.")
+        return jobId
+    }
+
+    private fun jobStatusFrom(json: String): JobStatus {
+        val o = MiniJson.parse(json) as? Map<*, *> ?: throw CompanionException("The PC companion gave an answer this app cannot read.")
+        fun int(key: String) = (o[key] as? Number)?.toInt() ?: 0
+        return JobStatus(
+            total = int("total"),
+            made = int("made"),
+            failed = int("failed"),
+            sealed = o["sealed"] == true,
+            state = o["state"] as? String ?: "",
+            problem = o["problem"] as? String ?: ""
+        )
     }
 
     /**
@@ -346,6 +497,8 @@ class CompanionClient(address: String, private val pairingCode: String) {
         code == 401 -> CompanionException("The PC companion didn't accept the pairing code. Check it against the code shown on the PC.")
         code == 403 -> CompanionException("The PC companion refused this phone. It only answers devices on its own local network.")
         detail.contains("unknown voice", ignoreCase = true) -> UnknownVoiceException(detail)
+        code == 404 && detail.contains("no such book job") -> UnknownJobException("The PC no longer has this book job.")
+        code == 429 -> CompanionException("The PC already holds as many book jobs as it takes. Collect or cancel one first.")
         else -> CompanionException("The PC companion answered with an error ($code): ${detail.ifBlank { "no details" }}")
     }
 
@@ -355,6 +508,7 @@ class CompanionClient(address: String, private val pairingCode: String) {
 
     companion object {
         const val DEFAULT_PORT = 8765
+        private val JOB_ID = Regex("[0-9a-f]{32}")
         const val STATUS_CANCELLED = -5
 
         /** The model id that asks the PC to create a voice from a description. */

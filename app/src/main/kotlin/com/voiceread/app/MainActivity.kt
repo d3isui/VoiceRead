@@ -1279,6 +1279,12 @@ class MainActivity : ComponentActivity() {
         // English fork: how much audio is saved for this book (whole-book caching)
         var bookAudioBytes by remember(bookId) { mutableStateOf(0L) }
         var bookAudioToken by remember { mutableIntStateOf(0) }
+        // English fork: the book handed to the PC, if it was: looked at once when the book is opened,
+        // which also collects whatever the PC has finished since
+        val pcJobs by appInstance.pcHandoff.jobs.collectAsState()
+        val pcJob = pcJobs[bookId]
+        LaunchedEffect(bookId) { appInstance.pcHandoff.collect(bookId) }
+        LaunchedEffect(bookId, pcJob?.collected, pcJob?.exists) { bookAudioToken++ }
 
         val companionState by com.voiceread.app.service.CompanionSettings.of(appInstance).state.collectAsState()
 
@@ -1471,6 +1477,20 @@ class MainActivity : ComponentActivity() {
                     emitMessage("Deleted the saved audio for this book")
                 }
             },
+            pcJob = pcJob,
+            onHandBookToPc = {
+                appInstance.pcHandoff.handOver(
+                    bookId = currentBook.id,
+                    title = currentBook.title,
+                    chapterCount = chapters.size,
+                    characters = characters,
+                    voices = voices,
+                    loadChapterLines = { idx -> appInstance.repository.loadChapterScript(currentBook, idx) }
+                )
+            },
+            onCollectFromPc = { appInstance.pcHandoff.collect(currentBook.id) },
+            onResumePcJob = { appInstance.pcHandoff.resume(currentBook.id) },
+            onCancelPcJob = { appInstance.pcHandoff.cancel(currentBook.id) },
             onSelectTtsEngine = onSelectTtsEngine,
             onOverrideLineSpeaker = { lineOrder, charId ->
                 scope.launch {

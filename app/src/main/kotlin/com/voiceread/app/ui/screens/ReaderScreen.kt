@@ -149,6 +149,12 @@ fun ReaderScreen(
     bookAudioBytes: Long = 0L,
     onToggleBookCache: () -> Unit = {},
     onDeleteBookAudio: () -> Unit = {},
+    // English fork: the book handed to the PC to make by itself (see PcBookHandoff)
+    pcJob: com.voiceread.app.service.PcJobUi? = null,
+    onHandBookToPc: () -> Unit = {},
+    onCollectFromPc: () -> Unit = {},
+    onResumePcJob: () -> Unit = {},
+    onCancelPcJob: () -> Unit = {},
     // English fork: opens another book of the library (the next part of a series)
     onOpenBook: (bookId: String) -> Unit = {},
     // English fork: the reader's place. Which chapter [scriptLines] belong to (they arrive a moment
@@ -694,7 +700,13 @@ fun ReaderScreen(
                     engineLabel = ModelDownloadManager.shortLabelForEngine(activeTtsEngineId),
                     bookAudioBytes = bookAudioBytes,
                     onToggleBookCache = onToggleBookCache,
-                    onDeleteBookAudio = onDeleteBookAudio
+                    onDeleteBookAudio = onDeleteBookAudio,
+                    pcInUse = activeTtsEngineId == ModelDownloadManager.PACK_TTS_PC,
+                    pcJob = pcJob,
+                    onHandBookToPc = onHandBookToPc,
+                    onCollectFromPc = onCollectFromPc,
+                    onResumePcJob = onResumePcJob,
+                    onCancelPcJob = onCancelPcJob
                 )
                 Spacer(Modifier.height(10.dp))
                 val tocState = rememberLazyListState(initialFirstVisibleItemIndex = currentChapterIndex.coerceAtLeast(0))
@@ -1240,10 +1252,17 @@ private fun OfflineBookCard(
     engineLabel: String,
     bookAudioBytes: Long,
     onToggleBookCache: () -> Unit,
-    onDeleteBookAudio: () -> Unit
+    onDeleteBookAudio: () -> Unit,
+    pcInUse: Boolean = false,
+    pcJob: com.voiceread.app.service.PcJobUi? = null,
+    onHandBookToPc: () -> Unit = {},
+    onCollectFromPc: () -> Unit = {},
+    onResumePcJob: () -> Unit = {},
+    onCancelPcJob: () -> Unit = {}
 ) {
     val colors = LocalVoiceReadColors.current
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmCancelPc by remember { mutableStateOf(false) }
     Surface(
         shape = themeShape(14.dp),
         color = colors.surfaceElevated,
@@ -1287,8 +1306,62 @@ private fun OfflineBookCard(
                     ) { Text(if (confirmDelete) "Tap again to delete" else "Delete saved audio") }
                 }
             }
+            // English fork: the PC makes the book by itself and the phone collects it later
+            val job = pcJob
+            val jobHeld = job?.exists == true
+            val sending = job?.busy == "sending"
+            if (pcInUse || jobHeld || sending || !job?.note.isNullOrBlank()) {
+                Text(
+                    text = pcJobSummary(job),
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when {
+                        sending -> TextButton(onClick = onCancelPcJob) { Text("Stop") }
+                        jobHeld -> {
+                            if (job?.state == "stopped") {
+                                TextButton(onClick = { confirmCancelPc = false; onResumePcJob() }) { Text("Try again") }
+                            } else {
+                                TextButton(onClick = { confirmCancelPc = false; onCollectFromPc() }, enabled = job?.busy != "collecting") {
+                                    Text(if (job?.busy == "collecting") "Collecting…" else "Collect now")
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (confirmCancelPc) {
+                                        confirmCancelPc = false
+                                        onCancelPcJob()
+                                    } else {
+                                        confirmCancelPc = true
+                                    }
+                                }
+                            ) { Text(if (confirmCancelPc) "Tap again to cancel" else "Cancel PC job") }
+                        }
+                        pcInUse && !cachingThisBook -> TextButton(onClick = onHandBookToPc) { Text("Hand the book to the PC") }
+                    }
+                }
+            }
         }
     }
+}
+
+/** English fork: the state of a book handed to the PC, in a sentence or two. */
+internal fun pcJobSummary(job: com.voiceread.app.service.PcJobUi?): String {
+    if (job == null || (!job.exists && job.busy.isEmpty())) {
+        return job?.note?.takeIf { it.isNotBlank() }
+            ?: "Or hand the book to the PC: it makes the whole book by itself, with the app closed, and you collect the audio when it is done."
+    }
+    if (job.busy == "sending") return job.note.ifBlank { "Sending the book to the PC…" }
+    val pc = job.pcName.ifBlank { "The PC" }
+    val progress = when {
+        job.state.isEmpty() -> "$pc holds this book's job (${job.total} lines)."
+        job.made >= job.total && job.total > 0 -> "$pc has made all ${job.total} lines."
+        else -> "$pc has made ${job.made} of ${job.total} lines."
+    }
+    val here = if (job.collected > 0) " ${job.collected} are on this phone." else ""
+    val note = if (job.note.isNotBlank()) " ${job.note}" else ""
+    return progress + here + note
 }
 
 private fun formatAudioSize(bytes: Long): String {

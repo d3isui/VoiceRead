@@ -208,6 +208,30 @@ Things to know:
 - Set `VOICEREAD_DIRECTOR=0` to switch it off and skip its download. To try a different model,
   put a GGUF file in `models` and name it in `VOICEREAD_DIRECTOR_MODEL`.
 
+## Hand a whole book to the PC
+
+With the PC companion chosen as the engine, a book's **Contents** sheet in the app has **Hand the
+book to the PC** under "Offline listening". The phone sends this PC the lines of the book it does not
+have audio for yet, and the voices they use. The PC then makes the book by itself: the app can be
+closed and the phone can leave the house. Open the book again on the same network and the app
+collects whatever is finished into the phone's own saved audio, where it plays anywhere. When the
+last line is collected, the app deletes the job here.
+
+What to know:
+
+- The job is kept in the `jobs` folder next to the companion: the book's words, the voice clips and
+  the audio (about 170 MB per hour of speech). It stays there until the phone has collected it or
+  you press **Cancel PC job** in the app. A job nobody collects is deleted after 30 days. Deleting
+  the `jobs` folder while the companion is closed removes everything.
+- A job is reached like everything else here: from this local network only, with the pairing code
+  when it is on. On top of that each job has a long random id that only the phone that made it
+  holds, and there is no way to ask the PC for a list of jobs.
+- Closing the companion or restarting the PC does not lose the job. It carries on from the line it
+  was at the next time the companion runs.
+- If someone reads along with this PC as the engine while a book is being made, the reader goes
+  first and the book waits between lines.
+- The PC holds 16 jobs at most, and stops a job when the disk has less than 1 GB free.
+
 ## What "local network only" means here
 
 - The server refuses any device whose address is not a home-network address

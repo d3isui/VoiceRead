@@ -80,6 +80,67 @@ class CompanionClientLiveTest {
         for ((level, n) in lengths) assertTrue("expression $level gave ${n / 24000.0} s", n in 24_000L..24_000L * 12)
     }
 
+    /**
+     * "Hand the book to the PC" end to end, with the real engine: the lines are handed over, the PC
+     * makes them with nobody asking for them one by one, and they are collected afterwards.
+     */
+    @Test
+    fun handsOverLinesAndCollectsThemLater() {
+        assumeTrue(!address.isNullOrBlank() && !code.isNullOrBlank() && !wav.isNullOrBlank())
+        val clip = File(wav!!)
+        val client = CompanionClient(address!!, code!!)
+        val voice = CompanionClient.voiceName(clip.absolutePath, clip.length(), clip.lastModified(), "")
+        val texts = listOf(
+            "The ferry was late again, and nobody was surprised.",
+            "\"Is it always like this?\" she asked.",
+            "He shrugged, and went back to his newspaper."
+        )
+        fun line(text: String) = CompanionClient.JobLine(text, voice, "english", 200, 1.25f, com.voiceread.book.Expression.temperature(50))
+
+        val job = client.createJob("Live test book")
+        // a job is only reached with the pairing code, like everything else
+        val wrong = runCatching { CompanionClient(address, "WRONG-CODE").jobStatus(job) }.exceptionOrNull()
+        assertTrue("got: $wrong", wrong is CompanionClient.CompanionException && wrong.message!!.contains("pairing code"))
+
+        client.addJobVoice(job, voice, clip.readBytes(), "")
+        assertEquals(2, client.addJobLines(job, 0, texts.take(2).map(::line), last = false).total)
+        assertEquals("the same batch sent twice is taken once", 2, client.addJobLines(job, 0, texts.take(2).map(::line), last = false).total)
+        val sealed = client.addJobLines(job, 2, texts.drop(2).map(::line), last = true)
+        assertTrue(sealed.sealed && sealed.total == 3)
+
+        // someone listening while the book is being made is still served
+        var live = 0L
+        assertEquals(0, client.synthesize("A line read while the book is being made.", voice, "english", 200, 1.25f) { pcm -> live += pcm.size; true })
+        assertTrue(live > 12_000)
+
+        val deadline = System.currentTimeMillis() + 10 * 60 * 1000L
+        var status = client.jobStatus(job)
+        while (!status.finished && status.state != "stopped" && System.currentTimeMillis() < deadline) {
+            Thread.sleep(500)
+            status = client.jobStatus(job)
+        }
+        assertTrue("the job ended as ${status.state}: ${status.problem}", status.finished)
+        assertEquals(3, status.made)
+        assertEquals(0, status.failed)
+
+        val seconds = HashMap<Int, Double>()
+        var from = 0
+        while (true) {
+            val came = client.jobAudio(job, from) { index, pcm ->
+                assertTrue("line $index came without sound", pcm != null && pcm.any { kotlin.math.abs(it) > 0.02f })
+                seconds[index] = pcm!!.size / 24000.0
+            }
+            if (came == 0) break
+            from += came
+        }
+        println("live book job: " + seconds.toSortedMap().entries.joinToString { "line ${it.key} is ${"%.2f".format(it.value)} s" })
+        assertEquals(setOf(0, 1, 2), seconds.keys)
+        for ((index, s) in seconds) assertTrue("line $index is $s s", s in 0.8..15.0)
+
+        client.deleteJob(job)
+        assertTrue(runCatching { client.jobStatus(job) }.exceptionOrNull() is CompanionClient.UnknownJobException)
+    }
+
     /** "Describe a voice" end to end: the PC invents a voice, and that clip then works as a cloned voice. */
     @Test
     fun designsAVoiceFromADescriptionAndThenClonesIt() {
