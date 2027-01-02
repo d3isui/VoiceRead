@@ -582,6 +582,19 @@ struct ggml_state {
 
 static struct ggml_state g_state = {0};
 
+// VoiceRead English fork: how long a thread spins at a barrier before it starts giving its core
+// away (see ggml_barrier). About 20 microseconds on either kind of processor: one turn of the spin
+// is a nanosecond or two on ARM, where the "yield" instruction does nothing, and some tens of
+// nanoseconds on x86, where "pause" really waits. Most waits are shorter than this and stay a
+// plain spin, as they always were.
+#ifndef GGML_BARRIER_SPINS_BEFORE_YIELD
+#if defined(__aarch64__) || defined(__arm__)
+#define GGML_BARRIER_SPINS_BEFORE_YIELD 16384
+#else
+#define GGML_BARRIER_SPINS_BEFORE_YIELD 512
+#endif
+#endif
+
 void ggml_barrier(struct ggml_threadpool * tp) {
     int n_threads = atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
     if (n_threads == 1) {
@@ -606,8 +619,23 @@ void ggml_barrier(struct ggml_threadpool * tp) {
     }
 
     // wait for other threads
+    //
+    // VoiceRead English fork: after a short spin, give the core away on every turn of the wait.
+    // Every thread of the team has to reach this point before any of them goes on, and a thread
+    // that only spins here keeps its core for a whole time slice. If the thread everyone is
+    // waiting for has no core of its own at that moment (another program took it, or the system
+    // has confined the process to fewer cores than it has threads, as a phone does to an app that
+    // leaves the screen), the team then advances one step per time slice, which was measured as
+    // hundreds of times slower. Yielding hands the core to that thread. Where nothing else wants
+    // the core the call returns at once and the wait goes on as before.
+    int n_spins = 0;
     while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
-        ggml_thread_cpu_relax();
+        if (n_spins < GGML_BARRIER_SPINS_BEFORE_YIELD) {
+            n_spins++;
+            ggml_thread_cpu_relax();
+        } else {
+            sched_yield();
+        }
     }
 
     // exit barrier (full seq-cst fence)

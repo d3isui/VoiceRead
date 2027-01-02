@@ -664,7 +664,7 @@ private fun PerformanceCard(
             Spacer(Modifier.height(12.dp))
             Text("CPU threads", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 PerfSettings.THREAD_CHOICES.forEach { n ->
                     val selected = state.threads == n
                     Surface(

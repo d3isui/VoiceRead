@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 struct BackendPair {
     ggml_backend_t backend;
@@ -76,6 +77,83 @@ static int backend_cpu_n_threads(void) {
 #endif
 }
 
+// English fork: one team of worker threads for the life of the backend.
+//
+// Left alone, ggml starts a fresh set of worker threads for every graph it computes and ends them
+// when the graph is done. This engine computes at least two graphs for every 80 ms of speech (the
+// talker step and the code predictor frame) and one more for each piece of sound it decodes, so
+// that is a dozen or more teams made and ended every second. On a phone each new thread also
+// starts with no history, and the system decides where to run a thread and how fast to clock its
+// core from that history. A team that is kept is started once, stays on the fast cores, and is
+// found still awake when the next graph arrives a millisecond later.
+//
+// Every graph on a handle is computed by its one worker thread (see qwen.cpp), so two graphs are
+// never given to the team at once. QT_THREADPOOL=0 turns this off.
+struct QtKeptWorkers {
+    ggml_backend_t    backend;
+    ggml_threadpool_t pool;
+    void (*free_fn)(ggml_threadpool_t);
+};
+
+inline std::vector<QtKeptWorkers> & qt_kept_workers(void) {
+    static std::vector<QtKeptWorkers> kept;
+    return kept;
+}
+
+inline std::mutex & qt_kept_workers_mutex(void) {
+    static std::mutex mutex;
+    return mutex;
+}
+
+static void cpu_backend_keep_workers(ggml_backend_t cpu, ggml_backend_reg_t reg, int n_threads) {
+    if (n_threads < 2) {
+        return;
+    }
+    if (const char * env = getenv("QT_THREADPOOL")) {
+        if (atoi(env) == 0) {
+            return;
+        }
+    }
+    typedef ggml_threadpool_t (*new_fn_t)(struct ggml_threadpool_params *);
+    typedef void (*free_fn_t)(ggml_threadpool_t);
+    typedef void (*set_fn_t)(ggml_backend_t, ggml_threadpool_t);
+    auto new_fn  = (new_fn_t) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
+    auto free_fn = (free_fn_t) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
+    auto set_fn  = (set_fn_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
+    if (!new_fn || !free_fn || !set_fn) {
+        return;
+    }
+    struct ggml_threadpool_params params = ggml_threadpool_params_default(n_threads);
+    ggml_threadpool_t             pool   = new_fn(&params);
+    if (!pool) {
+        return;
+    }
+    set_fn(cpu, pool);
+    std::lock_guard<std::mutex> lock(qt_kept_workers_mutex());
+    qt_kept_workers().push_back(QtKeptWorkers{ cpu, pool, free_fn });
+    qt_log(QT_LOG_INFO, "[Load] CPU worker threads are kept between graphs (%d)", n_threads);
+}
+
+// Ends the kept team of a backend. Call it after the backend itself is freed, so that nothing can
+// still be computing on the team.
+static void cpu_backend_end_workers(ggml_backend_t cpu) {
+    QtKeptWorkers found = {};
+    {
+        std::lock_guard<std::mutex> lock(qt_kept_workers_mutex());
+        auto &                      kept = qt_kept_workers();
+        for (size_t i = 0; i < kept.size(); i++) {
+            if (kept[i].backend == cpu) {
+                found = kept[i];
+                kept.erase(kept.begin() + (long) i);
+                break;
+            }
+        }
+    }
+    if (found.pool && found.free_fn) {
+        found.free_fn(found.pool);
+    }
+}
+
 // Standalone CPU backend via Registry API (DL-safe, no ggml-cpu.h needed).
 // Sets thread count via proc address since ggml_backend_cpu_device_init_backend
 // ignores its params string and always defaults to GGML_DEFAULT_N_THREADS (4).
@@ -101,6 +179,7 @@ static ggml_backend_t cpu_backend_new(int n_threads) {
         if (set_fn) {
             set_fn(cpu, n_threads);
         }
+        cpu_backend_keep_workers(cpu, reg, n_threads);
     }
     return cpu;
 }
@@ -216,6 +295,7 @@ static void backend_release(ggml_backend_t backend, ggml_backend_t cpu_backend) 
     }
     if (cpu_backend) {
         ggml_backend_free(cpu_backend);
+        cpu_backend_end_workers(cpu_backend);
     }
 }
 

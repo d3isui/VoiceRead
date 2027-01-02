@@ -243,6 +243,13 @@ class TtsPlaybackController(
     private val holdbacks = java.util.concurrent.ConcurrentHashMap<String, LineHoldback>()
     private fun holdbackFor(tier: String): LineHoldback = holdbacks.getOrPut(tier) { LineHoldback() }
 
+    /** How hot the phone says it is, in its own word, or nothing when it is not warm. */
+    private fun phoneHeat(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return null
+        return runCatching { EngineLoad.heatName(power.currentThermalStatus) }.getOrNull()
+    }
+
     /** The engine's own account of a line, cut down to what matters: the prompt, each stage per frame, the sound decoder. */
     private fun shortPerf(raw: String): String {
         fun pick(name: String, what: Regex): String? =
@@ -1101,7 +1108,10 @@ class TtsPlaybackController(
                     val (status, errMsg) = lineDone.await()
                     // where the time went, from the phone's own engine: its figures for the line just made
                     if (status == 0 && tierTag != "pc") {
-                        runCatching { d.lastPerf() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { PerfLog.add("    of which: ${shortPerf(it)}") }
+                        runCatching { d.lastPerf() }.getOrNull()?.takeIf { it.isNotBlank() }?.let {
+                            PerfLog.add("    of which: ${shortPerf(it)}")
+                            EngineLoad.describe(it, phoneHeat())?.let { load -> PerfLog.add("    the phone gave it: $load") }
+                        }
                     }
                     if (status == 0) {
                         holdbackFor(tierTag).learned(

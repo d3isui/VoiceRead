@@ -93,7 +93,7 @@ class PerfSettings private constructor(context: Context) {
         private const val KEY_COMPRESS = "compress_audio"
 
         /** 0 means automatic. */
-        val THREAD_CHOICES = listOf(0, 2, 4, 6, 8)
+        val THREAD_CHOICES = listOf(0, 2, 3, 4, 5, 6, 8)
 
         @Volatile
         private var instance: PerfSettings? = null

@@ -2,6 +2,9 @@
 #include <jni.h>
 #include <android/log.h>
 #include <sched.h>
+#include <dirent.h>
+#include <time.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <sys/resource.h>
 #include <atomic>
@@ -10,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -39,6 +43,90 @@ static std::atomic<int> g_thread_override{0};   // 0 = automatic
 static std::atomic<int> g_sme_mode{1};          // 1 = automatic, 0 = SME kernels off
 static std::atomic<int> g_threads_in_use{0};
 static std::atomic<int> g_pinned_cores{0};
+
+// English fork: which cores the engine is tied to and their top speeds, and which threads are the
+// engine's own. Kept so that the threads can be tied again before each line (the system unties
+// them whenever it moves the process between its groups, as when the app leaves the screen) and
+// so that the speed log can say how the phone treated the engine while a line was made.
+static std::mutex g_pin_mutex;
+static cpu_set_t g_pin_mask;
+static bool g_pin_valid = false;
+static std::vector<int> g_pin_core_ids;
+static std::vector<long> g_pin_core_khz;
+static std::vector<int> g_engine_tids;
+
+static std::set<int> threads_of_this_process() {
+    std::set<int> tids;
+    DIR * d = opendir("/proc/self/task");
+    if (!d) return tids;
+    while (struct dirent * e = readdir(d)) {
+        int tid = atoi(e->d_name);
+        if (tid > 0) tids.insert(tid);
+    }
+    closedir(d);
+    return tids;
+}
+
+static void retie_engine_threads() {
+    std::lock_guard<std::mutex> lock(g_pin_mutex);
+    if (!g_pin_valid) return;
+    for (int tid : g_engine_tids) sched_setaffinity(tid, sizeof(g_pin_mask), &g_pin_mask);
+}
+
+static double clock_seconds(clockid_t which) {
+    struct timespec ts = {};
+    clock_gettime(which, &ts);
+    return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+}
+
+// How fast the engine's cores are clocked right now, as a share of their top speed (0..1), or a
+// negative number where the phone does not let an app read it.
+static double engine_core_speed_now() {
+    std::vector<int> ids;
+    std::vector<long> top;
+    {
+        std::lock_guard<std::mutex> lock(g_pin_mutex);
+        ids = g_pin_core_ids;
+        top = g_pin_core_khz;
+    }
+    double sum = 0.0;
+    int n = 0;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        char path[96];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", ids[i]);
+        FILE * f = fopen(path, "r");
+        if (!f) continue;
+        long khz = 0;
+        if (fscanf(f, "%ld", &khz) == 1 && khz > 0 && top[i] > 0) {
+            sum += static_cast<double>(khz) / static_cast<double>(top[i]);
+            n++;
+        }
+        fclose(f);
+    }
+    return n > 0 ? sum / n : -1.0;
+}
+
+// The group the system has put this process in ("top-app" while its app is on screen,
+// "foreground", "background" and so on): each group is allowed different cores.
+static std::string process_group_now() {
+    char buf[96] = {};
+    FILE * f = fopen("/proc/self/cpuset", "r");
+    if (!f) return "?";
+    if (!fgets(buf, sizeof(buf), f)) buf[0] = 0;
+    fclose(f);
+    std::string g(buf);
+    while (!g.empty() && (g.back() == '\n' || g.back() == ' ')) g.pop_back();
+    while (!g.empty() && g.front() == '/') g.erase(g.begin());
+    for (char & c : g) if (c == ';' || c == ' ') c = '_';
+    return g.empty() ? "none" : g;
+}
+
+static int cores_allowed_now() {
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    if (sched_getaffinity(0, sizeof(mask), &mask) != 0) return -1;
+    return CPU_COUNT(&mask);
+}
 
 struct CpuLayout {
     long freqs[32] = {};
@@ -140,6 +228,19 @@ static void pin_to_performance_cores(bool verbose_log) {
     }
     if (pinned_count >= 2) {
         int rc = sched_setaffinity(0, sizeof(mask), &mask);
+        {
+            std::lock_guard<std::mutex> lock(g_pin_mutex);
+            g_pin_mask = mask;
+            g_pin_valid = true;
+            g_pin_core_ids.clear();
+            g_pin_core_khz.clear();
+            for (int i = 0; i < 32; ++i) {
+                if (CPU_ISSET(i, &mask)) {
+                    g_pin_core_ids.push_back(i);
+                    g_pin_core_khz.push_back(l.freqs[i]);
+                }
+            }
+        }
         g_pinned_cores.store(pinned_count, std::memory_order_relaxed);
         if (verbose_log) {
             LOGI("CPU affinity: %d cores [%s] for %d threads (slowest=%ldkHz fastest=%ldkHz) rc=%d",
@@ -219,6 +320,12 @@ struct StreamBridgeCtx {
     int64_t first_chunk_ms = -1;
     int64_t total_samples = 0;
     int chunk_count = 0;
+    // for the speed log: time spent handing sound to the app (waiting there is not work), how fast
+    // the cores were clocked each time sound came out, and the fewest cores the worker was allowed
+    double handing_over_s = 0.0;
+    double speed_sum = 0.0;
+    int speed_n = 0;
+    int allowed_min = 999;
 };
 
 static bool cancel_bridge(void * user_data) {
@@ -248,11 +355,19 @@ static bool chunk_bridge(const float * samples, int n_samples, void * user_data)
         attached = true;
     }
 
+    {
+        double speed = engine_core_speed_now();
+        if (speed >= 0.0) { ctx->speed_sum += speed; ctx->speed_n++; }
+        int allowed = cores_allowed_now();
+        if (allowed > 0 && allowed < ctx->allowed_min) ctx->allowed_min = allowed;
+    }
     jfloatArray arr = env->NewFloatArray(n_samples);
     bool keep_going = false;
     if (arr != nullptr) {
         env->SetFloatArrayRegion(arr, 0, n_samples, samples);
+        const double handing_t0 = clock_seconds(CLOCK_MONOTONIC);
         jboolean res = env->CallBooleanMethod(ctx->callback_global, ctx->on_chunk_mid, arr);
+        ctx->handing_over_s += clock_seconds(CLOCK_MONOTONIC) - handing_t0;
         keep_going = (res == JNI_TRUE) && !env->ExceptionCheck();
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
@@ -322,7 +437,18 @@ Java_com_voiceread_tts_QwenTtsBridge_nativeInit(
          ggml_cpu_has_matmul_int8(),
          talker_c, codec_c, params.codec_chunk_sec);
     auto init_t0 = std::chrono::steady_clock::now();
+    const std::set<int> threads_before = threads_of_this_process();
     qt_context * ctx = qt_init(&params);
+    {
+        // the threads that appeared while the engine started are its own: its worker and the team
+        // that worker keeps for the maths
+        std::lock_guard<std::mutex> lock(g_pin_mutex);
+        g_engine_tids.clear();
+        for (int tid : threads_of_this_process()) {
+            if (threads_before.count(tid) == 0) g_engine_tids.push_back(tid);
+        }
+        LOGI("Engine threads kept: %zu", g_engine_tids.size());
+    }
     auto init_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - init_t0).count();
     LOGI("qt_init finished in %lld ms (ok=%d)", static_cast<long long>(init_ms), ctx != nullptr ? 1 : 0);
@@ -497,8 +623,40 @@ Java_com_voiceread_tts_QwenTtsBridge_nativeSynthesizeStream(
 
     const size_t text_bytes = text_c ? strlen(text_c) : 0;
     qt_audio out = {};
+    retie_engine_threads();
+    const std::string group_before = process_group_now();
+    struct rusage usage_before = {};
+    getrusage(RUSAGE_SELF, &usage_before);
+    const double cpu_before = clock_seconds(CLOCK_PROCESS_CPUTIME_ID);
+    const double wall_before = clock_seconds(CLOCK_MONOTONIC);
+    {
+        double speed = engine_core_speed_now();
+        if (speed >= 0.0) { stream_ctx.speed_sum += speed; stream_ctx.speed_n++; }
+    }
     qt_status st = qt_synthesize(holder->ctx, &p, &out);
     qt_audio_free(&out);
+    {
+        // English fork: how the phone treated the engine while this line was made, for the speed log
+        const double working_s = clock_seconds(CLOCK_MONOTONIC) - wall_before - stream_ctx.handing_over_s;
+        const double cpu_s = clock_seconds(CLOCK_PROCESS_CPUTIME_ID) - cpu_before;
+        struct rusage usage_after = {};
+        getrusage(RUSAGE_SELF, &usage_after);
+        const long pushed = usage_after.ru_nivcsw - usage_before.ru_nivcsw;
+        const std::string group_after = process_group_now();
+        CpuLayout layout = read_cpu_layout();
+        char line[256];
+        snprintf(line, sizeof(line),
+                 "Load cores=%.2f threads=%d speed=%d pushed=%.0f group=%s allowed=%d",
+                 working_s > 0.05 ? cpu_s / working_s : 0.0,
+                 resolved_thread_count(layout),
+                 stream_ctx.speed_n > 0 ? static_cast<int>(100.0 * stream_ctx.speed_sum / stream_ctx.speed_n + 0.5) : -1,
+                 working_s > 0.05 ? static_cast<double>(pushed) / working_s : 0.0,
+                 group_before == group_after ? group_after.c_str() : (group_before + ">" + group_after).c_str(),
+                 stream_ctx.allowed_min == 999 ? -1 : stream_ctx.allowed_min);
+        std::lock_guard<std::mutex> lock(g_perf_mutex);
+        if (!g_perf_lines.empty()) g_perf_lines += "; ";
+        g_perf_lines += line;
+    }
 
     auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - stream_ctx.start_tp).count();
