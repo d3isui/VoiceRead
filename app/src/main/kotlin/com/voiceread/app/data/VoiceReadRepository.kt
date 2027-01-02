@@ -274,6 +274,31 @@ class VoiceReadRepository(
         }
     }
 
+    /**
+     * English fork: how many characters each chapter of a book has, for the listening-time estimate.
+     * Worked out once by reading the book through, then kept in a small file until the book changes
+     * (a work in progress that gains chapters, say).
+     */
+    suspend fun chapterLengths(book: BookEntity): List<Int> = withContext(Dispatchers.IO) {
+        val file = File(book.filePath)
+        if (!file.isFile) return@withContext emptyList()
+        val chapters = db.bookDao().getChapters(book.id)
+        val signature = "${chapters.size}|${file.length()}|${file.lastModified()}"
+        val saved = File(File(context.filesDir, "book_lengths"), shortHash(book.id) + ".txt")
+        runCatching { com.voiceread.book.ListeningTime.decodeLengths(saved.readText(), signature) }.getOrNull()?.let { return@withContext it }
+        val lengths = chapters.map { ch ->
+            runCatching { readChapterParagraphs(book, ch).sumOf { it.length + 1 } }.getOrDefault(0)
+        }
+        runCatching {
+            saved.parentFile?.mkdirs()
+            saved.writeText(com.voiceread.book.ListeningTime.encodeLengths(signature, lengths))
+        }
+        lengths
+    }
+
+    private fun shortHash(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-1").digest(text.toByteArray(Charsets.UTF_8)).take(10).joinToString("") { "%02x".format(it) }
+
     suspend fun loadChapterScript(book: BookEntity, chapterIndex: Int): List<ScriptLine> = withContext(Dispatchers.IO) {
         val ch = db.bookDao().getChapter(book.id, chapterIndex) ?: return@withContext emptyList()
         if (!File(book.filePath).isFile) return@withContext emptyList()
@@ -630,6 +655,7 @@ class VoiceReadRepository(
     suspend fun deleteBook(book: BookEntity) = withContext(Dispatchers.IO) {
         val bookVoices = directorStore.loadCasting(book.id).values.map { it.voiceId }.filter { it.isNotEmpty() }
         directorStore.removeBook(book.id)
+        File(File(context.filesDir, "book_lengths"), shortHash(book.id) + ".txt").delete()
         db.bookDao().deleteChapters(book.id)
         db.bookDao().deleteCharacters(book.id)
         // English fork: voices that were made for this book's characters go with it, unless another book uses them

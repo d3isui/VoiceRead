@@ -84,6 +84,7 @@ Download only the tier(s) you need inside the in-app **Model Hub** (with HTTP Ra
 - Every played sentence is automatically cached atomically as 24 kHz mono PCM WAV under app-private storage (600 MB LRU cap, isolated by book, chapter, engine tier, assigned voice, and language).
 - **Cache HIT**: Plays in **< 3 ms** with **0% TTS CPU** and zero inference RAM — instant seeking and zero battery drain.
 - **One-Tap "Cache Chapter"**: Background pre-synthesis pill directly on the Reader bar lets you pre-render an entire chapter (with live progress and pause/resume preservation) for completely effortless offline listening — even with the 1.7B Flagship model.
+- **Listening time** (English fork): the player bar shows how much of the book is left and how long it is in all, the Contents sheet gives both in full with each chapter's length beside it. It is an estimate from the book's length, the listening speed and how fast the voices on this phone have actually been speaking; pauses between lines are not counted.
 - **Hand the book to the PC** (English fork): with the PC companion as the engine, the Contents sheet can send the whole book to the PC, which makes it by itself while the app is closed. The phone collects the audio the next time the book is opened on the same network. See `companion/README.md`.
 
 ### 3. Multi-Process Zero-Residue Memory Architecture

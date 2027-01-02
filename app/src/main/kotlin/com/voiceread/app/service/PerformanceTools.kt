@@ -147,6 +147,8 @@ object PerfLog {
     ) {
         val audioSec = audioSamples.toDouble() / sampleRate.coerceAtLeast(1)
         val engineSec = engineMs.coerceAtLeast(1L) / 1000.0
+        // English fork: every line made also teaches the listening-time estimate how fast the voices speak
+        if (status == 0) SpeechRate.learn(chars, audioSec)
         val rtf = if (audioSec > 0.05) engineSec / audioSec else 0.0
         add(
             String.format(

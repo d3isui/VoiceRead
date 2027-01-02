@@ -149,6 +149,9 @@ fun ReaderScreen(
     bookAudioBytes: Long = 0L,
     onToggleBookCache: () -> Unit = {},
     onDeleteBookAudio: () -> Unit = {},
+    // English fork: about how long the book is to listen to and how much is left, and each chapter's share (seconds)
+    listening: com.voiceread.book.ListeningTime.Estimate? = null,
+    chapterSeconds: List<Long> = emptyList(),
     // English fork: the book handed to the PC to make by itself (see PcBookHandoff)
     pcJob: com.voiceread.app.service.PcJobUi? = null,
     onHandBookToPc: () -> Unit = {},
@@ -168,7 +171,9 @@ fun ReaderScreen(
     // English fork: how much feeling the voices read with, 0 to 100 (com.voiceread.book.Expression)
     onChangeExpression: (level: Int) -> Unit = {},
     // for drawing the settings sheet in tests
-    initialTuneSheet: Boolean = false
+    initialTuneSheet: Boolean = false,
+    /** For drawing the contents sheet in tests. */
+    initialTocSheet: Boolean = false
 ) {
     val colors = LocalVoiceReadColors.current
     val style = themeStyle
@@ -178,7 +183,7 @@ fun ReaderScreen(
     var theaterMode by remember { mutableStateOf(initialTheaterMode) }
     // the bars around the story: the theater view is dark in every theme
     val page = if (theaterMode) LocalAppTheme.current.theater else colors
-    var showTocSheet by remember { mutableStateOf(false) }
+    var showTocSheet by remember { mutableStateOf(initialTocSheet) }
     var showTuneSheet by remember { mutableStateOf(initialTuneSheet) }
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var selectedLineForAction by remember { mutableStateOf<ScriptLine?>(null) }
@@ -536,8 +541,11 @@ fun ReaderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
+                            // English fork: with nothing to report, this line says how much of the book is left
                             text = playback.statusHint.ifBlank {
-                                "Engine · ${ModelDownloadManager.shortLabelForEngine(activeTtsEngineId)}"
+                                listening?.let {
+                                    "${com.voiceread.book.ListeningTime.short(it.leftSeconds)} left of ${com.voiceread.book.ListeningTime.short(it.totalSeconds)}"
+                                } ?: "Engine · ${ModelDownloadManager.shortLabelForEngine(activeTtsEngineId)}"
                             },
                             color = page.accent,
                             fontSize = 11.5.sp,
@@ -690,9 +698,20 @@ fun ReaderScreen(
 
     // 章节目录抽屉（支持 2020 章流畅秒滑）
     if (showTocSheet) {
-        ModalBottomSheet(onDismissRequest = { showTocSheet = false }, containerColor = colors.surface) {
-            Column(modifier = Modifier.fillMaxHeight(0.75f).padding(horizontal = 20.dp)) {
+        SheetOrInPlace(inPlace = initialTocSheet, onDismiss = { showTocSheet = false }) {
+            Column(modifier = Modifier.fillMaxHeight(if (initialTocSheet) 1f else 0.75f).padding(horizontal = 20.dp)) {
                 Text("Contents (${chapters.size} chapters)", color = colors.textPrimary, fontFamily = themeStyle.display, fontSize = displaySize(17.sp), fontWeight = FontWeight.Bold)
+                if (listening != null) {
+                    val at = com.voiceread.book.ListeningTime.speedLabel(playback.playbackSpeed)
+                    Text(
+                        text = "About ${com.voiceread.book.ListeningTime.long(listening.totalSeconds)} to listen" +
+                            (if (at.isNotEmpty()) " at $at" else "") +
+                            ", ${com.voiceread.book.ListeningTime.long(listening.leftSeconds)} left.",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 OfflineBookCard(
                     cachingThisBook = playback.isPrecaching && playback.precacheWholeBook && playback.precacheBookId == book.id,
@@ -723,15 +742,31 @@ fun ReaderScreen(
                                     onSelectChapter(ch.chapterIndex)
                                 }
                         ) {
-                            Text(
-                                text = ch.title,
-                                color = if (active) colors.accent else colors.textPrimary,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
-                            )
+                            ) {
+                                Text(
+                                    text = ch.title,
+                                    color = if (active) colors.accent else colors.textPrimary,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                // English fork: about how long this chapter takes to listen to
+                                chapterSeconds.getOrNull(ch.chapterIndex)?.takeIf { it > 0 }?.let { secs ->
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = com.voiceread.book.ListeningTime.short(secs),
+                                        color = colors.textSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }

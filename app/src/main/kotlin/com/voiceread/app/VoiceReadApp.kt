@@ -57,5 +57,6 @@ class VoiceReadApp : Application() {
             }
         )
         pcHandoff = com.voiceread.app.service.PcBookHandoff(this, playbackController, audioCache)
+        com.voiceread.app.service.SpeechRate.init(this)
     }
 }

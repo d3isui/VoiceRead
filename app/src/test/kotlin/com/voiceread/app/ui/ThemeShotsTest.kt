@@ -116,7 +116,11 @@ class ThemeShotsTest {
     }
 
     @Composable
-    private fun Reader(theme: AppTheme, theater: Boolean, tune: Boolean = false, state: PlaybackUiState = playing) = ReaderScreen(
+    private fun Reader(
+        theme: AppTheme, theater: Boolean, tune: Boolean = false, state: PlaybackUiState = playing,
+        toc: Boolean = false, engine: String = "", pcJob: com.voiceread.app.service.PcJobUi? = null,
+        listening: com.voiceread.book.ListeningTime.Estimate? = null
+    ) = ReaderScreen(
         book = books[0],
         chapters = List(12) { BookChapterEntity("b1", it, "Chapter ${it + 1}: The Third Lantern", 0, 0) },
         currentChapterIndex = 0,
@@ -125,8 +129,13 @@ class ThemeShotsTest {
         playback = state,
         appearance = Appearance(theme, DarkMode.LIGHT),
         initialTuneSheet = tune,
+        initialTocSheet = toc,
+        listening = listening,
+        chapterSeconds = if (listening == null) emptyList() else List(12) { 900L + it * 410L },
+        pcJob = pcJob,
+        bookAudioBytes = if (pcJob?.collected ?: 0 > 0) 412L * 1024 * 1024 else 0L,
         chapterCachedCount = 2,
-        activeTtsEngineId = "",
+        activeTtsEngineId = engine,
         downloadedEngines = emptyList(),
         onBack = {}, onSelectChapter = {}, onOpenCastMapping = {}, onPlayFromLine = {}, onTogglePlayPause = {},
         onTogglePrecacheChapter = {}, onSelectTtsEngine = {}, onOverrideLineSpeaker = { _, _ -> },
@@ -239,7 +248,24 @@ class ThemeShotsTest {
                 )
             }
             shoot("audit-3reader-$tag", theme, false) { Reader(theme, theater = false) }
-            shoot("audit-4paused-$tag", theme, false) { Reader(theme, theater = false, state = playing.copy(isPlaying = false, statusHint = "")) }
+            val time = com.voiceread.book.ListeningTime.Estimate(9 * 3600L + 45 * 60, 3 * 3600L + 20 * 60)
+            shoot("audit-4paused-$tag", theme, false) {
+                Reader(theme, theater = false, state = playing.copy(isPlaying = false, statusHint = ""), listening = time)
+            }
+            // the contents sheet: listening time, and a book handed to the PC part way through
+            shoot("audit-9acontents-$tag", theme, false) {
+                Reader(
+                    theme, theater = false, toc = true, engine = com.voiceread.app.service.ModelDownloadManager.PACK_TTS_PC,
+                    state = playing.copy(isPlaying = false, statusHint = "", playbackSpeed = 1.25f), listening = time,
+                    pcJob = com.voiceread.app.service.PcJobUi(exists = true, pcName = "Desk", total = 5280, made = 1240, collected = 800, state = "working")
+                )
+            }
+            shoot("audit-9bhandover-$tag", theme, false) {
+                Reader(
+                    theme, theater = false, toc = true, engine = com.voiceread.app.service.ModelDownloadManager.PACK_TTS_PC,
+                    state = playing.copy(isPlaying = false, statusHint = ""), listening = time
+                )
+            }
             shoot("audit-5theater-$tag", theme, true) { Reader(theme, theater = true) }
             shoot("audit-6cast-$tag", theme, false) {
                 CastMappingScreen(

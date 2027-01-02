@@ -874,6 +874,8 @@ class MainActivity : ComponentActivity() {
                                     if (playbackState.bookId == book.id) {
                                         appInstance.playbackController.stopPlaybackOnly()
                                     }
+                                    // English fork: a book handed to the PC is taken back from it
+                                    appInstance.pcHandoff.cancel(book.id)
                                     appInstance.repository.deleteBook(book)
                                     // English fork: saved audio goes with the book (kept books are never cleaned up automatically)
                                     if (playbackState.isPrecaching && playbackState.precacheBookId == book.id) {
@@ -1385,6 +1387,28 @@ class MainActivity : ComponentActivity() {
 
         val currentBook = book ?: return
 
+        // English fork: about how long the book is to listen to, and how much is left from here.
+        // The chapter lengths are read once per book; the place is the line being heard, or else
+        // the line the reader last stopped at.
+        var chapterLengths by remember(bookId) { mutableStateOf<List<Int>>(emptyList()) }
+        LaunchedEffect(bookId, chapters.size) {
+            if (chapters.isNotEmpty()) chapterLengths = appInstance.repository.chapterLengths(currentBook)
+        }
+        val speechRate by com.voiceread.app.service.SpeechRate.rate.collectAsState()
+        val lineNow = when {
+            playbackState.bookId == currentBook.id && playbackState.chapterIndex == activeChapterIdx && playbackState.currentLineOrder >= 0 ->
+                playbackState.currentLineOrder
+            currentBook.lastChapterIndex == activeChapterIdx -> currentBook.lastLineOrder
+            else -> 0
+        }
+        val listening = remember(chapterLengths, activeChapterIdx, lineNow, scriptLines, linesChapterIdx, speechRate, playbackState.playbackSpeed) {
+            val into = if (linesChapterIdx == activeChapterIdx) scriptLines.filter { it.lineOrder < lineNow }.sumOf { it.text.length + 1 } else 0
+            com.voiceread.book.ListeningTime.estimate(chapterLengths, activeChapterIdx, into, speechRate, playbackState.playbackSpeed)
+        }
+        val chapterSeconds = remember(chapterLengths, speechRate, playbackState.playbackSpeed) {
+            chapterLengths.map { com.voiceread.book.ListeningTime.seconds(it.toLong(), speechRate, playbackState.playbackSpeed) }
+        }
+
         ReaderScreen(
             book = currentBook,
             chapters = chapters,
@@ -1477,6 +1501,8 @@ class MainActivity : ComponentActivity() {
                     emitMessage("Deleted the saved audio for this book")
                 }
             },
+            listening = listening,
+            chapterSeconds = chapterSeconds,
             pcJob = pcJob,
             onHandBookToPc = {
                 appInstance.pcHandoff.handOver(
