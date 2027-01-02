@@ -541,12 +541,13 @@ fun ReaderScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            // English fork: with nothing to report, this line says how much of the book is left
-                            text = playback.statusHint.ifBlank {
-                                listening?.let {
-                                    "${com.voiceread.book.ListeningTime.short(it.leftSeconds)} left of ${com.voiceread.book.ListeningTime.short(it.totalSeconds)}"
-                                } ?: "Engine · ${ModelDownloadManager.shortLabelForEngine(activeTtsEngineId)}"
-                            },
+                            // English fork: this line also says how much of the book is left: with the
+                            // total when there is nothing else to report, and in front of who is
+                            // reading while a line is being read. Any other message is shown as it is.
+                            text = playerBarLine(
+                                playback.statusHint, listening,
+                                "Engine · ${ModelDownloadManager.shortLabelForEngine(activeTtsEngineId)}"
+                            ),
                             color = page.accent,
                             fontSize = 11.5.sp,
                             maxLines = 1,
@@ -1381,6 +1382,21 @@ private fun OfflineBookCard(
     }
 }
 
+/** English fork: the small line on the player bar. See where it is used. */
+internal fun playerBarLine(hint: String, listening: com.voiceread.book.ListeningTime.Estimate?, idle: String): String {
+    if (listening == null) return hint.ifBlank { idle }
+    val left = com.voiceread.book.ListeningTime.short(listening.leftSeconds) + " left"
+    return when {
+        hint.isBlank() -> "$left of ${com.voiceread.book.ListeningTime.short(listening.totalSeconds)}"
+        hint.startsWith(READING_PREFIX) -> left + " · " + hint.removePrefix(READING_PREFIX)
+        else -> hint
+    }
+}
+
+private const val READING_PREFIX = "Reading · "
+
+private fun count(n: Int): String = String.format(java.util.Locale.US, "%,d", n)
+
 /** English fork: the state of a book handed to the PC, in a sentence or two. */
 internal fun pcJobSummary(job: com.voiceread.app.service.PcJobUi?): String {
     if (job == null || (!job.exists && job.busy.isEmpty())) {
@@ -1390,11 +1406,11 @@ internal fun pcJobSummary(job: com.voiceread.app.service.PcJobUi?): String {
     if (job.busy == "sending") return job.note.ifBlank { "Sending the book to the PC…" }
     val pc = job.pcName.ifBlank { "The PC" }
     val progress = when {
-        job.state.isEmpty() -> "$pc holds this book's job (${job.total} lines)."
-        job.made >= job.total && job.total > 0 -> "$pc has made all ${job.total} lines."
-        else -> "$pc has made ${job.made} of ${job.total} lines."
+        job.state.isEmpty() -> "$pc holds this book's job (${count(job.total)} lines)."
+        job.made >= job.total && job.total > 0 -> "$pc has made all ${count(job.total)} lines."
+        else -> "$pc has made ${count(job.made)} of ${count(job.total)} lines."
     }
-    val here = if (job.collected > 0) " ${job.collected} are on this phone." else ""
+    val here = if (job.collected > 0) " ${count(job.collected)} are on this phone." else ""
     val note = if (job.note.isNotBlank()) " ${job.note}" else ""
     return progress + here + note
 }
