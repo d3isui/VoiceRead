@@ -1164,6 +1164,10 @@ void tts_engine_step(TtsEngine * e, std::vector<TtsJob *> * retired) {
         // codec_eos. Then run the upstream sampling chain.
         Timer t_host;
         apply_suppress(s.logits.data(), vocab, vocab - 1024, vocab, codec_eos_id);
+        // VoiceRead English fork: a line cannot end before its minimum length
+        if (s.step < p->min_new_tokens && codec_eos_id >= 0 && codec_eos_id < vocab) {
+            s.logits[(size_t) codec_eos_id] = -INFINITY;
+        }
         float u_c0 = 0.0f;
         int   c0   = sample_top_k_p(s.logits.data(), vocab, p->temperature, p->top_k, p->top_p, p->repetition_penalty,
                                     s.talker_history.data(), (int) s.talker_history.size(), s.job->resolved_seed,

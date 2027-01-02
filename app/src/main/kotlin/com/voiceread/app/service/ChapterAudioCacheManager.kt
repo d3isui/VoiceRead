@@ -186,6 +186,21 @@ class ChapterAudioCacheManager(
 
     fun readLineAudio(key: LineAudioKey): CachedLineAudio? {
         val f = cachedFileFor(key) ?: return null
+        val audio = readStored(f) ?: return null
+        // English fork: a saved line too short to be its text (a one word line that came back as a
+        // frame or two, from before the engine was kept from ending lines at once) is dropped, so
+        // the line is made again. Only for the cloning engines at normal speed: a preset voice
+        // saved at double speed is honestly short.
+        if ((key.tierTag in PHONE_QWEN_TIERS || key.tierTag == PC_TIER) && key.speedBucket == formatSpeedBucket(1.0f) &&
+            com.voiceread.book.ShortLines.tooShortToBe(key.text, audio.pcm.size.toDouble() / audio.sampleRate.coerceAtLeast(1))
+        ) {
+            f.delete()
+            return null
+        }
+        return audio
+    }
+
+    private fun readStored(f: File): CachedLineAudio? {
         return runCatching {
             val now = System.currentTimeMillis()
             if (now - f.lastModified() > 60_000L) {

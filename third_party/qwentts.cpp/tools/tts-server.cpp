@@ -3,6 +3,7 @@
 // POST /v1/audio/speech. The shared core lives in src/tts-server.h ; this
 // file only wires the qt_* ABI into the generic adapter.
 
+#include "min-frames.h"
 #include "tts-server.h"
 
 #include "backend.h"
@@ -54,6 +55,11 @@ static void apply_sampling(const tts_request & req, struct qt_tts_params & p) {
     p.seed = req.seed;
     if (req.max_new_tokens != -1) {
         p.max_new_tokens = req.max_new_tokens;
+    }
+    // a line cannot end before its shortest believable length (min-frames.h), unless the request says otherwise
+    p.min_new_tokens = req.min_new_tokens >= 0 ? req.min_new_tokens : qt_min_frames_for_text(req.input.c_str());
+    if (p.min_new_tokens >= p.max_new_tokens) {
+        p.min_new_tokens = p.max_new_tokens - 1;
     }
     if (req.top_k != -1) {
         p.top_k = req.top_k;

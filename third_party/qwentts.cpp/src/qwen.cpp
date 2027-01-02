@@ -251,6 +251,7 @@ void qt_tts_default_params(struct qt_tts_params * p) {
     p->ref_text              = nullptr;
     p->seed                  = -1;
     p->max_new_tokens        = QT_DEFAULT_MAX_NEW_TOKENS;
+    p->min_new_tokens        = 0;
     p->temperature           = QT_DEFAULT_TEMPERATURE;
     p->top_k                 = QT_DEFAULT_TOP_K;
     p->top_p                 = QT_DEFAULT_TOP_P;

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "ggml-cpu.h"
+#include "min-frames.h"
 #include "qwen.h"
 
 #define LOG_TAG "VoiceReadTTS"
@@ -575,6 +576,10 @@ Java_com_voiceread_tts_QwenTtsBridge_nativeSynthesizeStream(
     p.text = text_c;
     p.lang = (lang_c && lang_c[0] != '\0') ? lang_c : "auto";
     p.max_new_tokens = maxTokens > 24 ? maxTokens : 240;
+    // English fork: a line cannot end before its shortest believable length (see min-frames.h):
+    // one word lines used to come back as a single frame of sound
+    p.min_new_tokens = qt_min_frames_for_text(text_c);
+    if (p.min_new_tokens >= p.max_new_tokens) p.min_new_tokens = p.max_new_tokens - 1;
     p.repetition_penalty = repPenalty > 1.0f ? repPenalty : 1.35f;
     // English fork: how freely the voice is sampled, set from the app's expression setting.
     // Nothing set, or a value outside what makes sense, leaves the model's own.

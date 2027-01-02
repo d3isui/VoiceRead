@@ -374,6 +374,11 @@ class CompanionClient(address: String, private val pairingCode: String) {
         repetitionPenalty: Float,
         /** How freely the voice is sampled; 0 leaves the PC's own setting. See [com.voiceread.book.Expression]. */
         temperature: Float = 0f,
+        /**
+         * The fewest frames (80 ms each) the line may have. Left at -1 the PC chooses from the text,
+         * which is what every caller wants; 0 asks for no minimum and exists for measuring.
+         */
+        minNewTokens: Int = -1,
         onChunk: (FloatArray) -> Boolean
     ): Int {
         cancelled = false
@@ -384,6 +389,7 @@ class CompanionClient(address: String, private val pairingCode: String) {
         if (maxNewTokens > 0) json.append(",\"max_new_tokens\":").append(maxNewTokens)
         if (repetitionPenalty > 0f) json.append(",\"repetition_penalty\":").append(repetitionPenalty.toString())
         if (temperature > 0f) json.append(",\"temperature\":").append(temperature.toString())
+        if (minNewTokens >= 0) json.append(",\"min_new_tokens\":").append(minNewTokens)
         json.append('}')
 
         val conn = open("/v1/audio/speech", "POST", 8_000, 120_000)

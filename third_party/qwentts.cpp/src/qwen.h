@@ -311,6 +311,11 @@ struct qt_tts_params {
     // Defaults come from sampling-defaults.h.
     int64_t seed;
     int     max_new_tokens;
+    // VoiceRead English fork: the line may not end before this many frames
+    // (80 ms each) have been made; the end-of-speech code cannot be drawn
+    // until then. 0 = no minimum. See min-frames.h for why and how it is
+    // chosen from the text.
+    int     min_new_tokens;
     float   temperature;
     int     top_k;
     float   top_p;

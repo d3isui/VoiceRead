@@ -70,6 +70,7 @@ struct tts_request {
     // defaults.
     int64_t seed;                   // forwarded verbatim, -1 draws a random seed
     int     max_new_tokens;         // strictly positive
+    int     min_new_tokens;         // -1 = chosen from the text (min-frames.h), 0 = none
     int     top_k;                  // 0 disables the top-k filter
     float   temperature;            // 0 selects greedy decoding
     float   top_p;                  // in (0, 1]
@@ -475,6 +476,7 @@ static bool tts_parse_request_obj(yyjson_val * root, tts_request & req, std::str
     // marker; a present field must be well typed and in domain.
     req.seed                  = -1;
     req.max_new_tokens        = -1;
+    req.min_new_tokens        = -1;
     req.top_k                 = -1;
     req.temperature           = NAN;
     req.top_p                 = NAN;
@@ -509,9 +511,11 @@ static bool tts_parse_request_obj(yyjson_val * root, tts_request & req, std::str
     };
 
     int64_t max_new   = -1;
+    int64_t min_new   = -1;
     int64_t top_k     = -1;
     int64_t sub_top_k = -1;
     bool    ok = opt_int("seed", INT64_MIN, INT64_MAX, req.seed) && opt_int("max_new_tokens", 1, INT32_MAX, max_new) &&
+              opt_int("min_new_tokens", 0, 4000, min_new) &&
               opt_int("top_k", 0, INT32_MAX, top_k) && opt_num("temperature", 0.0, FLT_MAX, req.temperature) &&
               opt_num("top_p", DBL_MIN, 1.0, req.top_p) &&
               opt_num("repetition_penalty", DBL_MIN, FLT_MAX, req.repetition_penalty) &&
@@ -519,6 +523,7 @@ static bool tts_parse_request_obj(yyjson_val * root, tts_request & req, std::str
               opt_num("subtalker_temperature", 0.0, FLT_MAX, req.subtalker_temperature) &&
               opt_num("subtalker_top_p", DBL_MIN, 1.0, req.subtalker_top_p);
     req.max_new_tokens  = (int) max_new;
+    req.min_new_tokens  = (int) min_new;
     req.top_k           = (int) top_k;
     req.subtalker_top_k = (int) sub_top_k;
 

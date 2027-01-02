@@ -1053,7 +1053,8 @@ class TtsPlaybackController(
                     val maxTokens = SentenceSplitter.estimateMaxTokens(cacheKey.text)
                     // Performance setting: without the transcript the engine clones from the
                     // voiceprint alone, which gives it a much shorter prompt for every line.
-                    val useTranscript = perfSettings.state.value.useTranscript
+                    // English fork: a very short line is cloned from the clip alone; with the clip's words the model ends it at once
+                    val useTranscript = com.voiceread.book.ShortLines.cloneWithWords(cacheKey.text, perfSettings.state.value.useTranscript)
                     val refTextArg = if (useTranscript) assigned.refText else ""
                     val codesArg = if (useTranscript) codesPath else ""
                     val transcriptMode = refTextArg.isNotBlank() && (codesArg.isNotBlank() || tierTag == "pc")
@@ -1353,7 +1354,7 @@ class TtsPlaybackController(
                 showHint = false
             )
             val maxTokens = SentenceSplitter.estimateMaxTokens(key.text)
-            val useTranscript = perfSettings.state.value.useTranscript
+            val useTranscript = com.voiceread.book.ShortLines.cloneWithWords(key.text, perfSettings.state.value.useTranscript)
             val refTextArg = if (useTranscript) assigned.refText else ""
             val codesArg = if (useTranscript) codesPath else ""
             val transcriptMode = refTextArg.isNotBlank() && (codesArg.isNotBlank() || tierTag == "pc")
@@ -1459,7 +1460,7 @@ class TtsPlaybackController(
             val key = buildLineKey(bookId, chapterIndex, tierTag, modelVersion, speedBucket, assigned.id, line, langOverride)
             if (key.text.isBlank() || key.text.length > MAX_HANDOFF_LINE_CHARS || audioCache.isCached(key)) return@mapNotNull null
             val wav = File(assigned.cleanWavPath).takeIf { assigned.cleanWavPath.isNotBlank() && it.isFile } ?: return@mapNotNull null
-            val transcript = if (useTranscript) assigned.refText else ""
+            val transcript = if (com.voiceread.book.ShortLines.cloneWithWords(key.text, useTranscript)) assigned.refText else ""
             val voiceName = CompanionClient.voiceName(wav.absolutePath, wav.length(), wav.lastModified(), transcript)
             PcHandoffLine(
                 key = key,

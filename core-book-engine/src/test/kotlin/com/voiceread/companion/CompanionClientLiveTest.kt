@@ -81,6 +81,51 @@ class CompanionClientLiveTest {
     }
 
     /**
+     * Very short lines, with the real engine: how long each comes out when the voice is cloned from
+     * a clip and its words (the way that ended one word lines at once on a phone) and from the clip
+     * alone, each with and without the shortest-length guard. Mostly a measurement, printed for the
+     * build log; what is required is that with the guard no line is shorter than its floor.
+     */
+    @Test
+    fun shortLinesAreSpoken() {
+        assumeTrue(!address.isNullOrBlank() && !code.isNullOrBlank() && !wav.isNullOrBlank())
+        val clip = File(wav!!)
+        val client = CompanionClient(address!!, code!!)
+        // the build makes this clip itself, so its words are known
+        val words = "The ferry was late again, and nobody on the island was surprised."
+        val withWords = CompanionClient.voiceName(clip.absolutePath, clip.length(), clip.lastModified(), words)
+        val clipOnly = CompanionClient.voiceName(clip.absolutePath, clip.length(), clip.lastModified(), "")
+        client.registerVoice(withWords, clip.readBytes(), words)
+        client.registerVoice(clipOnly, clip.readBytes(), "")
+
+        fun seconds(text: String, voice: String, penalty: Float, guard: Boolean): Double {
+            var samples = 0L
+            val status = client.synthesize(text, voice, "english", 240, penalty, minNewTokens = if (guard) -1 else 0) { pcm -> samples += pcm.size; true }
+            assertEquals(0, status)
+            return samples / 24000.0
+        }
+        // the PC's rule (min-frames.h): 0.4 frames for each letter or digit, 3 at least, 80 ms a frame
+        fun floor(text: String): Double = maxOf(3, (text.count { it.isLetterOrDigit() } * 2 + 4) / 5) * 0.08
+
+        val texts = listOf("No.", "What?", "Gideon!", "I know.", "Not a chance.", "She said nothing at all.", "He shrugged, and went back to his newspaper.")
+        var shortWithoutGuard = 0
+        for (text in texts) {
+            val wordsBare = seconds(text, withWords, 1.5f, guard = false)
+            val wordsGuard = seconds(text, withWords, 1.5f, guard = true)
+            val clipBare = seconds(text, clipOnly, 1.25f, guard = false)
+            val clipGuard = seconds(text, clipOnly, 1.25f, guard = true)
+            if (wordsBare < floor(text) - 0.01) shortWithoutGuard++
+            println(
+                "short lines: \"$text\" floor ${"%.2f".format(floor(text))} s | clip and words: ${"%.2f".format(wordsBare)} s bare, " +
+                    "${"%.2f".format(wordsGuard)} s guarded | clip alone: ${"%.2f".format(clipBare)} s bare, ${"%.2f".format(clipGuard)} s guarded"
+            )
+            assertTrue("\"$text\" came out at $wordsGuard s with the guard", wordsGuard >= floor(text) - 0.01)
+            assertTrue("\"$text\" came out at $clipGuard s with the guard", clipGuard >= floor(text) - 0.01)
+        }
+        println("short lines: $shortWithoutGuard of ${texts.size} were under their floor without the guard (clip and words)")
+    }
+
+    /**
      * "Hand the book to the PC" end to end, with the real engine: the lines are handed over, the PC
      * makes them with nobody asking for them one by one, and they are collected afterwards.
      */
